@@ -1,60 +1,79 @@
-# 内存助手 · RAM Optimizer
+| **English** | [简体中文](./README.zh-CN.md) |
+| :---: | :---: |
 
-内存助手用于监测物理内存和系统提交量，提供智能、游戏和深度三种整理模式。适用于 Windows 10 / 11 x64，需要 .NET Framework 4.8。应用使用 WPF，界面资源已嵌入可执行文件，可离线运行。
+# RAM Optimizer
 
-## 开始使用
+RAM Optimizer is a portable Windows app for monitoring physical memory and system commit usage. The app appears as **Memory Assistant** in English. It offers three optimization modes and runs offline with the interface resources embedded in the executable.
 
-从 GitHub 克隆或下载源码后，在仓库根目录打开 Windows PowerShell 或 PowerShell 7，依次运行以下命令。
+**Requirements** — Windows 10 or 11 (x64) with .NET Framework 4.8.
+
+## Get started
+
+Download **RAMOptimizer.exe** from [GitHub Releases](https://github.com/David-Yao5483/RAM-Optimizer/releases/latest) and double-click it. No installation or administrator privileges are needed to open the app. On first launch, it only monitors memory, updating once a second.
+
+If you downloaded the source code, open Windows PowerShell or PowerShell 7 in the repository root and run these commands.
 
 ```powershell
 .\build.ps1
 .\dist\RAMOptimizer.exe
 ```
 
-如果已有 `RAMOptimizer.exe`，可直接双击运行。首次启动只监测内存，每秒更新一次。普通用户权限即可打开应用。
+### Language and window controls
 
-首次启动或从旧版升级后，应用默认跟随 Windows 显示语言。中文系统显示简体中文，其他语言显示英语。打开右上角齿轮，在「设置 → 显示语言」（Settings → Display language）中选择「跟随系统」「简体中文」或「English」，点「保存」即可切换。下次启动会保留选择。新版优化记录会随界面切换语言，旧版纯文本记录保留原文。
+The app follows the Windows display language by default. It uses Simplified Chinese for Chinese locales and English for other locales. Open the gear menu, go to **Settings → Display language**, choose **System**, **简体中文**, or **English**, then select **Save**. The app remembers your choice. Recent history entries follow the display language, while older plain-text entries keep their original text.
 
-窗口默认在当前屏幕工作区居中，尺寸为 416 × 668 个设备无关像素。工作区不足时等比缩小。可拖动标题栏、最小化或关闭，不能缩放或最大化。
+The window opens in the center of the current work area at 416 × 668 device-independent pixels. It scales down on smaller screens. You can drag the title bar, minimize the window, or close it. Resizing and maximizing are disabled.
 
-窗口处于前台时，点击任务栏图标或窗口右上角的减号即可最小化。再次点击任务栏图标可还原。最小化和还原动画由 Windows 控制，遵循系统的动画设置。
+Click the taskbar icon while the window is active to minimize it, or use the minimize button. Click the taskbar icon again to restore it. Windows controls these animations according to your system settings.
 
-## 整理模式
+Hover highlights clear when the pointer leaves a control. Closing a dialog returns keyboard focus to the previous control. Use Tab and the arrow keys to navigate. The threshold slider follows the pointer while you drag and snaps to the nearest five percentage points on release.
 
-单击或使用左右方向键切换优化模式。点「配置」调整项目，点「立即优化」执行。右上方时钟可查看最近 30 条记录，齿轮可调整自动优化阈值和排除的进程。按 Esc 取消对话框。
+## Optimization modes
 
-| 模式 | 执行范围 | 需要注意 |
+Click a mode or use the left and right arrow keys. Select **Configure** to review the options, then **Optimize now** to run them. The history icon opens the last 30 results. The gear menu lets you adjust the automatic threshold and exclude processes. Press Esc to cancel a dialog.
+
+| Mode | What it does | What to consider |
 | --- | --- | --- |
-| 智能 | 回收本程序的闲置托管内存，裁剪自身工作集。默认还会尝试裁剪当前用户、当前会话中所有可见窗口均已最小化的应用。 | 可在配置中关闭最小化应用整理。跳过前台、关键、内置保护及用户列出的进程。无法访问的进程会跳过。 |
-| 游戏 | 尝试整理已最小化的应用，并可清理系统低优先级待机页。 | Java、Minecraft 和部分游戏平台进程已保护。其他游戏可在设置中按进程名补充。清理待机页会先请求确认。 |
-| 深度 | 默认依次裁剪全局工作集、写回修改页、清理全部待机页。可换为只清低优先级待机页，并单独选择系统文件缓存、合并相同内存页、注册表缓存和固定磁盘写回。 | 每次运行前可检查所选项。全局操作会影响其他应用，无法套用进程保护名单。写回及缓存丢失可能使应用短暂停顿或增加后续读盘。 |
+| Smart | Requests managed memory collection and trims the app’s own working set. By default, it also tries to trim apps in your Windows account and session whose visible windows are all minimized. | You can turn off **Include minimized apps**. The app skips foreground, critical, protected, excluded, and inaccessible processes. |
+| Gaming | Trims eligible minimized apps and can clear low-priority standby memory across the system. | Java, Minecraft, and several gaming platforms are protected from per-process trimming. Add other process names in Settings. Clearing standby memory requires confirmation. |
+| Deep | By default, trims working sets system-wide, writes modified pages to disk, then clears all standby memory. You can limit standby clearing to low-priority pages. Other options include clearing the system file cache, combining identical pages, flushing the registry cache, and flushing fixed drive caches. | Review the selected actions before each run. Process exclusions cannot protect apps from system-wide actions. Writes and cache eviction may briefly pause apps or increase later disk reads. |
 
-系统级步骤通过短时管理员进程执行。拒绝授权将取消本次操作。部分 Windows 原生接口随系统版本和策略而异，结果会单独列出失败或不支持的项目。主程序不会结束其他进程，不会更改系统内存压缩、页面文件或游戏 JVM 设置。应用自身的堆、缓存与分配器需要由相应应用管理。
+System-wide actions run in a short-lived elevated process. Declining the Windows permission prompt cancels the operation. Some native Windows interfaces depend on the OS version and policy. The results identify failed or unsupported steps.
 
-**自动优化默认关闭。** 开启后只使用智能模式。默认阈值为 85%，可在 60% 到 95% 之间调整。连续达到阈值 15 秒才触发。整理后至少等待 5 分钟，并且使用率需先回落到阈值以下 5 个百分点。最小化时仍然监测，退出后停止。设置与历史保存在 `%LOCALAPPDATA%\RAMOptimizer\`。
+The app leaves other processes running and does not change memory compression, the paging file, or game JVM settings. Each application manages its own heap, caches, and allocator.
 
-显示单位按 1024 进位。结果显示操作前后全机可用物理内存的有符号差值，包含同期其他应用的变化。待机页已经计入可用内存，清理后数值可能变化很小或为负。评估游戏体验还应比较加载耗时、帧时间和硬缺页。
+## Automatic optimization
 
-## 构建与测试
+**Off by default.** When enabled, automatic optimization uses Smart mode only. The default threshold is 85%, adjustable from 60% to 95%. Usage must stay at or above the threshold for 15 seconds. Before another run, at least five minutes must pass and usage must have dropped at least five percentage points below the threshold.
 
-构建脚本使用系统自带的 64 位 .NET Framework 编译器，无需安装 NuGet 包。默认构建会将程序复制到 `dist\`。要在复制前运行测试，请在仓库根目录执行以下命令。
+Monitoring continues while the window is minimized and stops when you exit. Settings and history are stored in `%LOCALAPPDATA%\RAMOptimizer\`.
+
+## Reading the results
+
+The app uses units based on powers of 1024. The signed result is the change in available physical memory across the whole system, including activity from other apps. Windows already counts standby pages as available, so clearing them can produce a small or negative change. To assess gaming performance, also compare load times, frame times, and hard page faults.
+
+## Build and test
+
+The build script uses the 64-bit .NET Framework compiler included with Windows. No NuGet packages are required. The default build copies the executable to `dist\`. To run checks before copying it, use the following command from the repository root.
 
 ```powershell
 .\build.ps1 -Test
 ```
 
-测试会在 `build` 生成离屏界面预览并验证实时读数、压力触发、保护名单、模式切换、配置、历史记录和仅针对测试进程自身的优化。若发布版仍在运行，可用 `.\build.ps1 -Test -NoPublish` 只生成构建目录下的文件。
+The checks generate offscreen previews in `build\` and cover live readings, pressure thresholds, process exclusions, mode switching, settings, history, and optimization of the test process itself. If the published executable is running, use `.\build.ps1 -Test -NoPublish` to keep the outputs in `build\`.
 
-完成测试构建后，可在交互式桌面运行 `.\build\Checks.exe --window`。它会短暂显示测试窗口，检查居中位置、原生窗口样式、系统最小化与还原、滑块反向移动和弹窗进出。界面测试使用内存中的临时设置，配置读写测试使用 `build\test-data\`。测试不请求管理员权限，不清理外部进程和全局缓存。
+After a test build, you can run two additional checks on an interactive Windows desktop.
 
-运行 `.\build\Checks.exe --profile` 可在独立测试进程中记录空闲时和三轮模式、语言切换后的私有内存与工作集。测试还会估算 1,000 次仪表盘更新的托管分配量，并统计六段切换动画的 WPF 渲染回调间隔。回调间隔不等于显示器实际呈现的帧间隔。比较版本时请使用同一设备、缩放比例和电源模式。测试期间不会强制回收内存或裁剪工作集。
+- `.\build\Checks.exe --window` briefly shows a window to verify placement, native window styles, minimize and restore behavior, slider reversals, and dialog transitions. UI settings stay in memory. File-based tests use `build\test-data\`. The checks require no elevation and leave other processes and system caches untouched.
+- `.\build\Checks.exe --profile` records private memory and working set size at idle and after three rounds of mode and language switching. It estimates managed allocations over 1,000 dashboard updates and measures WPF rendering callback intervals during six transitions. These intervals can differ from actual display frame times. Use the same device, display scale, and power mode when comparing builds. Profiling does not force garbage collection or trim working sets.
 
-## 源码导航
+## Source guide
 
-- [主窗口与 Material 3 控件](src/Main.xaml) · [交互、配置与结果展示](src/App.cs)
-- [系统接口、筛选与自动优化](src/Memory.cs) · [本地记录](src/Preferences.cs)
-- [测试](tests/Checks.cs) · [构建脚本](build.ps1)
+- [Main window and Material 3 controls](src/Main.xaml) · [Pointer and keyboard feedback](src/InputCue.cs) · [Interaction, configuration, and results](src/App.cs)
+- [Windows APIs, process filtering, and automatic optimization](src/Memory.cs) · [Settings and history](src/Preferences.cs)
+- [Localization and result formatting](src/UiText.cs) · [English and Chinese strings](src/Strings.txt)
+- [Tests](tests/Checks.cs) · [Build script](build.ps1)
 
-## 调研参考
+## Research references
 
-工作集与缓存管理的调研参考了 [Mem Reduct](https://github.com/henrypp/memreduct)、[WinMemoryCleaner](https://github.com/IgorMundstein/WinMemoryCleaner) 和 [mimalloc](https://github.com/microsoft/mimalloc)。本地调研笔记和第三方源码快照未随仓库分发，构建与测试均无需这些文件。
+The working set and cache management research drew on [Mem Reduct](https://github.com/henrypp/memreduct), [WinMemoryCleaner](https://github.com/IgorMundstein/WinMemoryCleaner), and [mimalloc](https://github.com/microsoft/mimalloc). Local research notes and third-party source snapshots are excluded from this repository. Neither building nor testing requires them.
