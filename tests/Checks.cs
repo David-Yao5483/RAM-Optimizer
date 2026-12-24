@@ -19,6 +19,81 @@ namespace RamOptimizer
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
         private static extern int WindowStyle(IntPtr window, int index);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Counters
+        {
+            internal uint Size, PageFaults;
+            internal long PeakWorking, Working, PeakPaged, Paged, PeakNonPaged, NonPaged, PageFile, PeakPageFile, Private;
+        }
+        [DllImport("psapi.dll")] private static extern bool GetProcessMemoryInfo(IntPtr process, out Counters data, int size);
+        private static void Measure(string label)
+        {
+            Counters info;
+            if (!GetProcessMemoryInfo(new IntPtr(-1), out info, Marshal.SizeOf(typeof(Counters))))
+                throw new InvalidOperationException("Failed to sample process");
+            Console.WriteLine("{0}: private {1:F2} MiB, working {2:F2} MiB, managed {3:F2} MiB",
+                label, info.Private / 1048576d, info.Working / 1048576d, GC.GetTotalMemory(false) / 1048576d);
+        }
+
+        // Run in its own process, without screenshot rendering, forced collections or working-set trims.
+        private static int Profile()
+        {
+            AppDomain.MonitoringIsEnabled = true;
+            new Application();
+            var prefs = new Preferences(null) { Language = "en-US" };
+            var page = new Dashboard(prefs);
+            page.Window.ShowActivated = false;
+            page.Start();
+            page.Window.Show();
+            Pump(1800);
+            Measure("Idle");
+            var sample = new Snapshot { Total = 16L << 30, Available = 6L << 30 };
+            page.Draw(sample);
+            long start = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
+            for (int n = 0; n < 1000; n++)
+            {
+                sample.Available += 4096;
+                page.Draw(sample);
+            }
+            Console.WriteLine("Allocated bytes over 1,000 draws (approximate): {0}",
+                AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - start);
+            var modes = page.Get<UniformGrid>("Modes");
+            var gaps = new System.Collections.Generic.List<double>(128);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            double previous = -1;
+            EventHandler frame = (s, e) => {
+                double now = timer.Elapsed.TotalMilliseconds;
+                if (previous >= 0) gaps.Add(now - previous);
+                previous = now;
+            };
+            for (int i = 1; i <= 3; i++)
+            {
+                previous = -1;
+                CompositionTarget.Rendering += frame;
+                ((RadioButton)modes.Children[i % 3]).IsChecked = true;
+                Pump(280);
+                CompositionTarget.Rendering -= frame;
+                Click(page.Get<Button>("Settings"));
+                Pump(300);
+                var picker = page.Get<StackPanel>("DialogBody").Children.OfType<ContentControl>().Single(c => c.Content is UniformGrid);
+                previous = -1;
+                CompositionTarget.Rendering += frame;
+                ((RadioButton)((UniformGrid)picker.Content).Children[2]).IsChecked = true;
+                Pump(280);
+                CompositionTarget.Rendering -= frame;
+                Click(page.Get<Button>("Dismiss"));
+                Pump(230);
+            }
+            gaps.Sort();
+            if (gaps.Count > 0)
+                Console.WriteLine("Rendering gaps over six 280 ms intervals: n={0}, median {1:F1} ms, p95 {2:F1} ms, max {3:F1} ms",
+                    gaps.Count, gaps[gaps.Count / 2], gaps[(int)(.95 * gaps.Count)], gaps.Last());
+            Pump(800);
+            Measure("After switching");
+            page.Window.Close();
+            return 0;
+        }
+
         private static void Pump(int ms)
         {
             var frame = new DispatcherFrame();
@@ -27,6 +102,27 @@ namespace RamOptimizer
             stop.Start();
             Dispatcher.PushFrame(frame);
             stop.Stop();
+        }
+
+        private static void CheckSegmentState(ContentControl host, int marked)
+        {
+            var selection = (Border)host.Template.FindName("Selection", host);
+            var focus = (Border)host.Template.FindName("FocusRing", host);
+            Check(VisualTreeHelper.GetParent(focus) == selection &&
+                Math.Abs(focus.TranslatePoint(new Point(), selection).X) < .1 &&
+                Math.Abs(focus.ActualWidth - selection.ActualWidth) < .1, "focus follows the selection");
+            var buttons = ((UniformGrid)host.Content).Children;
+            var check = host.FindResource("CheckMark");
+            bool unified = true, correctMark = true;
+            for (int i = 0; i < buttons.Count; i++)
+            {
+                var item = (RadioButton)buttons[i];
+                unified &= item.FocusVisualStyle == null && item.Template.FindName("state", item) == null &&
+                    !item.Template.Triggers.OfType<Trigger>().Any(t => t.Property == UIElement.IsMouseOverProperty ||
+                        t.Property == UIElement.IsKeyboardFocusedProperty || t.Property == ButtonBase.IsPressedProperty);
+                correctMark &= (item.Tag == check) == (i == marked);
+            }
+            Check(unified && correctMark, "no separate state layer or premature check mark");
         }
 
         private static void CheckMotion(Dashboard page)
@@ -61,25 +157,28 @@ namespace RamOptimizer
                 if (card.Opacity > 0 && card.Opacity < 1) { if (exiting) exitFrames++; else entryFrames++; }
             };
             CompositionTarget.Rendering += sample;
+            CheckSegmentState(picker, 0);
             ((RadioButton)buttons[2]).IsChecked = true;
-            Check(((RadioButton)buttons[2]).FocusVisualStyle == null && VisualTreeHelper.GetParent(focus) == selection,
-                "one moving selection and focus ring");
             toggle.IsChecked = true;
             Pump(350);
             Check(Math.Abs(track.X - 2 * step) < .01 && thumb.X == 20, "mode and switch endpoints");
+            CheckSegmentState(picker, 2);
             ((RadioButton)buttons[0]).IsChecked = true;
             toggle.IsChecked = false;
             Pump(70);
             double middle = track.X;
+            if (SystemParameters.ClientAreaAnimation) CheckSegmentState(picker, -1);
             ((RadioButton)buttons[1]).IsChecked = true;
             if (SystemParameters.ClientAreaAnimation)
                 Check(Math.Abs(track.X - middle) < 1, "no jump on retarget");
             Pump(340);
             Check(Math.Abs(track.X - step) < .01 && thumb.X == 0, "repeated switching");
+            CheckSegmentState(picker, 1);
             Check(splitFrames == 0, "focus and slider share the same position throughout motion");
             Click(page.Get<Button>("Options"));
             Pump(310);
-            Check(card.Opacity == 1 && overlay.Visibility == Visibility.Visible, "dialog entered");
+            Check(card.Opacity == 1 && card.CacheMode == null && overlay.Visibility == Visibility.Visible,
+                "dialog entered and transition cache released");
             var option = (CheckBox)page.Get<StackPanel>("DialogBody").Children[0];
             Check(((TranslateTransform)((Grid)option.Template.FindName("thumb", option)).RenderTransform).X == 20,
                 "preselected dialog switch");
@@ -98,25 +197,41 @@ namespace RamOptimizer
             var choices = (UniformGrid)language.Content;
             var fill = (Border)language.Template.FindName("Selection", language);
             var position = (TranslateTransform)fill.RenderTransform;
+            CheckSegmentState(language, 0);
             choices.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window),
                 Environment.TickCount, Key.End) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
             Pump(90);
             if (SystemParameters.ClientAreaAnimation)
+            {
                 Check(position.X > 0 && position.X < 2 * fill.ActualWidth, "language selector slides on keyboard input");
+                CheckSegmentState(language, -1);
+            }
             Pump(260);
+            CheckSegmentState(language, 2);
             Check(((RadioButton)choices.Children[2]).IsChecked == true && choices.Children.OfType<RadioButton>()
                 .Count(c => c.IsChecked == true) == 1 && Math.Abs(position.X - 2 * fill.ActualWidth) < .01 &&
                 Math.Abs(track.X - step) < .01, "language changes independently from mode");
+            ((RadioButton)choices.Children[0]).IsChecked = true;
+            Pump(80);
+            middle = position.X;
+            ((RadioButton)choices.Children[1]).IsChecked = true;
+            if (SystemParameters.ClientAreaAnimation)
+                Check(Math.Abs(position.X - middle) < 1, "language retarget starts at current position");
+            Pump(340);
+            CheckSegmentState(language, 1);
             Click(page.Get<Button>("Dismiss"));
             Pump(250);
             Click(page.Get<Button>("Settings"));
             Pump(60);
             Click(page.Get<Button>("Dismiss"));
             Pump(280);
-            Check(overlay.Visibility == Visibility.Collapsed && page.Get<Grid>("Home").IsEnabled, "interrupted dialog entry");
+            Check(overlay.Visibility == Visibility.Collapsed && card.CacheMode == null && page.Get<Grid>("Home").IsEnabled,
+                "interrupted dialog entry and cache release");
             Click(page.Get<Button>("Minimize"));
             Pump(500);
             Check(window.WindowState == WindowState.Minimized, "title bar system minimize");
+            using (var self = System.Diagnostics.Process.GetCurrentProcess())
+                Check(!Memory.MinimizedCandidates().Contains(self.Id), "skip own minimized window");
             SystemCommands.RestoreWindow(window);
             Pump(500);
             Check(window.WindowState == WindowState.Normal, "system restore");
@@ -179,6 +294,8 @@ namespace RamOptimizer
             Click(openSettings);
             Render(page, "settings-en");
             var host = languagePicker();
+            CheckSegmentState(host, 2);
+            CheckSegmentState(page.Get<ContentControl>("ModePicker"), 0);
             var selection = (Border)host.Template.FindName("Selection", host);
             Check(host.Template == page.Get<ContentControl>("ModePicker").Template &&
                 picker(2).Style == ((RadioButton)page.Get<UniformGrid>("Modes").Children[2]).Style &&
@@ -226,6 +343,8 @@ namespace RamOptimizer
         {
             try
             {
+                if (Array.IndexOf(args, "--software") >= 0) RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+                if (Array.IndexOf(args, "--profile") >= 0) return Profile();
                 var live = Memory.Sample();
                 Check(live.Available > 0 && live.Available <= live.Total && live.Commit <= live.Limit &&
                     live.Percent > 0 && live.Percent <= 100, "live physical and commit counters");
@@ -233,6 +352,10 @@ namespace RamOptimizer
                     !Memory.Valid(ActionSet.None) && !Memory.Valid((ActionSet)256), "worker allowlist");
                 Check(!Memory.AllowedName("JAVAthough", "javathough.exe") && !Memory.AllowedName("javaw", "") &&
                     !Memory.AllowedName("explorer", "") && Memory.AllowedName("demo", "other"), "protected names");
+                using (var self = System.Diagnostics.Process.GetCurrentProcess())
+                    Check(Memory.ImageName(new IntPtr(-1), new System.Text.StringBuilder(512)) == self.ProcessName &&
+                        Memory.ImageName(new IntPtr(-1), new System.Text.StringBuilder(4)) == self.ProcessName,
+                        "process name lookup and long path fallback");
                 Check(Snapshot.Delta(-1024 * 1024) == "−1 MB" && Snapshot.Delta(0) == "0 MB", "signed change");
                 var p = new Pressure();
                 Check(!p.Ready(0, 90, 85, false) && !p.Ready(10, 88, 85, true) &&
@@ -271,6 +394,14 @@ namespace RamOptimizer
                 Render(ui, "live");
                 ui.Draw(new Snapshot { Total = 16L << 30, Available = 6L << 30, Commit = 12L << 30, Limit = 24L << 30 });
                 Render(ui, "overview");
+                var arc = (PathGeometry)ui.Get<System.Windows.Shapes.Path>("ValueArc").Data;
+                var segment = (ArcSegment)arc.Figures[0].Segments[0];
+                var before = segment.Point;
+                ui.Draw(new Snapshot { Total = 16L << 30, Available = 1L << 30 });
+                Check(segment.Point != before && segment.IsLargeArc && ui.Get<TextBlock>("Percent").Text == "94" &&
+                    ui.Get<System.Windows.Documents.Run>("Available").Text == Snapshot.Size(1L << 30),
+                    "reused arc and memory labels track new readings");
+                ui.Draw(new Snapshot { Total = 16L << 30, Available = 6L << 30, Commit = 12L << 30, Limit = 24L << 30 });
                 VerifyPill(ui.Get<Button>("Go"));
                 LanguageTests(ui, prefs);
                 Click(ui.Get<Button>("Settings"));
