@@ -125,6 +125,81 @@ namespace RamOptimizer
             Check(unified && correctMark, "no separate state layer or premature check mark");
         }
 
+        private static void CheckHover(Dashboard page, Control control, string part)
+        {
+            var cue = (UIElement)control.Template.FindName(part, control);
+            var center = control.TranslatePoint(new Point(control.ActualWidth / (part == "FocusRing" ? 6 : 2), control.ActualHeight / 2), page.Window);
+            page.Cues.PointAt(center);
+            bool lit = part == "FocusRing" ? ((SolidColorBrush)((Border)cue).Background).Color.A > 0 :
+                part == "outline" ? ((Border)cue).BorderBrush == control.FindResource("OnSurface") : cue.Opacity > 0;
+            Check(InputCue.GetKind(control) == Cue.Pointer && lit,
+                control.GetType().Name + " pointer feedback");
+            page.Cues.PointAt(part == "FocusRing" ? control.TranslatePoint(new Point(control.ActualWidth / 2, 20), page.Window)
+                : new Point(-10, -10));
+            bool plain = part == "FocusRing" ? ((Border)cue).BorderThickness.Left == 0 &&
+                ((SolidColorBrush)((Border)cue).Background).Color.A == 0 :
+                part == "outline" ? ((Border)cue).BorderBrush == control.FindResource("Outline") : cue.Opacity == 0;
+            Check(InputCue.GetKind(control) == Cue.None && plain, "pointer exit clears feedback synchronously");
+        }
+
+        private static void ReverseSwitch(CheckBox box)
+        {
+            var thumb = (TranslateTransform)((Grid)box.Template.FindName("thumb", box)).RenderTransform;
+            var track = (Border)box.Template.FindName("onTrack", box);
+            var face = (UIElement)box.Template.FindName("onThumb", box);
+            bool initial = box.IsChecked == true;
+            for (int n = 0; n < 6; n++)
+            {
+                double from = thumb.X;
+                box.IsChecked = !box.IsChecked;
+                if (SystemParameters.ClientAreaAnimation && Math.Abs(thumb.X - from) > .2)
+                    throw new Exception(String.Format("switch jumped while reversing at {0}: {1} to {2}", n, from, thumb.X));
+                Pump(45);
+                if (Math.Abs(track.Opacity - thumb.X / 20) > .015 || Math.Abs(face.Opacity - track.Opacity) > .015)
+                    throw new Exception("switch position and fill split during reversal");
+            }
+            Pump(250);
+            Check(thumb.X == (initial ? 20 : 0) && track.Opacity == (initial ? 1 : 0),
+                "rapid switch reversals settle together");
+        }
+
+        private static void CheckThreshold(Dashboard page)
+        {
+            var slider = page.Get<StackPanel>("DialogBody").Children.OfType<Dashboard.ThresholdSlider>().Single();
+            var handle = (Grid)slider.Template.FindName("Handle", slider);
+            var motion = (TranslateTransform)handle.RenderTransform;
+            var sweep = (Canvas)slider.Template.FindName("Sweep", slider);
+            var rail = (Grid)slider.Template.FindName("Rail", slider);
+            double span = rail.ActualWidth - handle.Width;
+            Check(motion == sweep.RenderTransform && rail.Clip.IsFrozen && span > 0, "one handle and track transform with fixed mask");
+            CheckHover(page, slider, "halo");
+            CheckHover(page, page.Get<StackPanel>("DialogBody").Children.OfType<TextBox>().Single(), "outline");
+            slider.Press(0);
+            Pump(65);
+            if (SystemParameters.ClientAreaAnimation) Check(motion.X > 0 && motion.X < span * 5 / 7, "threshold click glides");
+            slider.Drag(-50);
+            Check(motion.X == 0 && slider.Value == 60, "drag clamps at lower bound");
+            slider.Drag(span + 60);
+            Check(motion.X == span && slider.Value == 95, "drag clamps at upper bound");
+            for (int i = 0; i < 150; i++)
+            {
+                double x = span * i / 300;
+                slider.Drag(x + 6);
+                if (Math.Abs(motion.X - x) > .01 || slider.Value % 5 != 0)
+                    throw new Exception("drag fell behind pointer or produced invalid tick");
+            }
+            slider.EndDrag();
+            Pump(260);
+            Check(slider.Value == 75 && Math.Abs(motion.X - span * 3 / 7) < .01, "threshold snaps on release");
+            slider.Value = 95;
+            Pump(55);
+            double from = motion.X;
+            slider.Value = 60;
+            if (SystemParameters.ClientAreaAnimation) Check(Math.Abs(motion.X - from) < .1, "threshold reversal is continuous");
+            Pump(270);
+            Check(motion.X == 0, "threshold settles after reversal");
+        }
+
         private static void CheckMotion(Dashboard page)
         {
             var window = page.Window;
@@ -146,6 +221,10 @@ namespace RamOptimizer
             int slideFrames = 0, switchFrames = 0, entryFrames = 0, exitFrames = 0;
             int splitFrames = 0;
             var focus = (Border)picker.Template.FindName("FocusRing", picker);
+            CheckHover(page, picker, "FocusRing");
+            CheckHover(page, toggle, "halo");
+            CheckHover(page, page.Get<Button>("Options"), "layer");
+            ReverseSwitch(toggle);
             bool exiting = false;
             EventHandler sample = (s, e) => {
                 if (track.X > 0 && track.X < 2 * step)
@@ -180,6 +259,8 @@ namespace RamOptimizer
             Check(card.Opacity == 1 && card.CacheMode == null && overlay.Visibility == Visibility.Visible,
                 "dialog entered and transition cache released");
             var option = (CheckBox)page.Get<StackPanel>("DialogBody").Children[0];
+            CheckHover(page, option, "halo");
+            ReverseSwitch(option);
             Check(((TranslateTransform)((Grid)option.Template.FindName("thumb", option)).RenderTransform).X == 20,
                 "preselected dialog switch");
             exiting = true;
@@ -190,13 +271,18 @@ namespace RamOptimizer
             if (SystemParameters.ClientAreaAnimation)
                 Check(slideFrames > 1 && switchFrames > 1 && entryFrames > 1 && exitFrames > 1, "intermediate animation frames");
             Check(card.Opacity == 0 && overlay.Visibility == Visibility.Collapsed, "dialog exit");
-            Click(page.Get<Button>("Settings"));
+            var settings = page.Get<Button>("Settings");
+            page.Cues.PointAt(settings.TranslatePoint(new Point(20, 20), window));
+            Click(settings);
             Pump(320);
+            Check(InputCue.GetKind(settings) == Cue.None, "opening a dialog clears the invoking button");
+            CheckThreshold(page);
             var language = page.Get<StackPanel>("DialogBody").Children.OfType<ContentControl>()
                 .Single(c => c.Content is UniformGrid);
             var choices = (UniformGrid)language.Content;
             var fill = (Border)language.Template.FindName("Selection", language);
             var position = (TranslateTransform)fill.RenderTransform;
+            CheckHover(page, language, "FocusRing");
             CheckSegmentState(language, 0);
             choices.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window),
                 Environment.TickCount, Key.End) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
@@ -219,8 +305,13 @@ namespace RamOptimizer
                 Check(Math.Abs(position.X - middle) < 1, "language retarget starts at current position");
             Pump(340);
             CheckSegmentState(language, 1);
+            var close = page.Get<Button>("Dismiss");
+            page.Cues.PointAt(close.TranslatePoint(new Point(20, 20), window));
             Click(page.Get<Button>("Dismiss"));
+            page.Cues.PointAt(new Point(-10, -10));
             Pump(250);
+            Check(InputCue.GetKind(settings) == Cue.None && InputCue.GetKind(close) == Cue.None &&
+                ((Border)settings.Template.FindName("layer", settings)).Opacity == 0, "no stale focus after dialog return");
             Click(page.Get<Button>("Settings"));
             Pump(60);
             Click(page.Get<Button>("Dismiss"));

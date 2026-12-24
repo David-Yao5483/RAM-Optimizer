@@ -21,7 +21,9 @@ using Shape = System.Windows.Shapes.Path;
 
 [assembly: AssemblyTitle("内存助手")]
 [assembly: AssemblyProduct("RAM Optimizer")]
-[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0")]
 
 namespace RamOptimizer
 {
@@ -55,6 +57,7 @@ namespace RamOptimizer
     internal sealed class Dashboard
     {
         internal readonly Window Window;
+        internal readonly InputCue Cues;
         private readonly Preferences prefs;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private readonly DispatcherTimer saveDelay = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
@@ -93,8 +96,12 @@ namespace RamOptimizer
         {
             prefs = options;
             Application.Current.Resources["HalfHeight"] = new PillRadius();
-            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
-                Window = (Window)XamlReader.Load(stream);
+            var assembly = Assembly.GetExecutingAssembly();
+            var mapper = new XamlTypeMapper(new string[0]);
+            mapper.AddMappingProcessingInstruction("urn:ram-optimizer", "RamOptimizer", assembly.FullName);
+            using (var stream = assembly.GetManifestResourceStream("Main.xaml"))
+                Window = (Window)XamlReader.Load(stream, new ParserContext { XamlTypeMapper = mapper });
+            Cues = new InputCue(Window);
             ui = new UiText(prefs.Language);
             ui.Apply(Window);
             // Keep WS_CAPTION and WS_MINIMIZEBOX for Explorer and DWM. Only the visuals are custom.
@@ -141,6 +148,7 @@ namespace RamOptimizer
             };
             var toggle = Get<CheckBox>("Auto");
             toggle.IsChecked = prefs.Auto;
+            SetupSwitch(toggle);
             toggle.Click += (s, e) => { prefs.Auto = toggle.IsChecked == true; Save(); };
             var modes = Get<UniformGrid>("Modes");
             for (int i = 0; i < icons.Length; i++)
@@ -174,21 +182,30 @@ namespace RamOptimizer
             saveDelay.Start();
         }
 
+        private static int TravelTime(double remaining, double span, int duration)
+        {
+            if (span <= 0 || remaining < .1) return 0;
+            return (int)Math.Max(65, duration * Math.Sqrt(Math.Min(1, remaining / span)));
+        }
+
         private void Animate(DependencyObject target, DependencyProperty property, double value,
             int milliseconds, EasingMode easing, Action finished = null)
         {
             // Capture the displayed position, including any interrupted transition.
             double from = (double)target.GetValue(property);
             var animatable = (IAnimatable)target;
-            target.SetValue(property, value);
             if (milliseconds == 0 || !Window.IsVisible || !SystemParameters.ClientAreaAnimation || Math.Abs(from - value) < .001)
             {
+                target.SetValue(property, value);
                 animatable.BeginAnimation(property, null);
                 if (finished != null) finished();
                 return;
             }
+            // WPF reads the base value before the first clock tick. Publishing the
+            // destination here would briefly flash the endpoint on a first or fast click.
+            target.SetValue(property, from);
             var motion = new DoubleAnimation(from, value, TimeSpan.FromMilliseconds(milliseconds)) {
-                FillBehavior = FillBehavior.Stop, EasingFunction = new SineEase { EasingMode = easing }
+                FillBehavior = FillBehavior.HoldEnd, EasingFunction = new SineEase { EasingMode = easing }
             };
             if (finished != null) motion.Completed += (s, e) => {
                 // Don't keep a dismissed dialog's controls alive through its last animation clock.
@@ -197,6 +214,27 @@ namespace RamOptimizer
                 if (callback != null) callback();
             };
             animatable.BeginAnimation(property, motion, HandoffBehavior.SnapshotAndReplace);
+        }
+
+        private void SetupSwitch(CheckBox box)
+        {
+            box.Style = (Style)Window.Resources[typeof(CheckBox)];
+            box.ApplyTemplate();
+            var thumb = (Grid)box.Template.FindName("thumb", box);
+            var track = (Border)box.Template.FindName("onTrack", box);
+            var face = (UIElement)box.Template.FindName("onThumb", box);
+            var motion = new TranslateTransform();
+            thumb.RenderTransform = motion;
+            Action<bool> update = animate => {
+                double on = box.IsChecked == true ? 1 : 0;
+                int ms = animate && box.IsVisible ? TravelTime(Math.Abs(20 * on - motion.X), 20, 180) : 0;
+                Animate(motion, TranslateTransform.XProperty, 20 * on, ms, EasingMode.EaseInOut);
+                Animate(track, UIElement.OpacityProperty, on, ms, EasingMode.EaseInOut);
+                Animate(face, UIElement.OpacityProperty, on, ms, EasingMode.EaseInOut);
+            };
+            update(false);
+            box.Checked += (s, e) => update(true);
+            box.Unchecked += (s, e) => update(true);
         }
         // The selection and focus ring travel together, including on a reversed transition.
         private void SetupSegments(ContentControl host, int selected, Action<int> changed)
@@ -212,6 +250,7 @@ namespace RamOptimizer
             var motion = new TranslateTransform();
             fill.RenderTransform = motion;
             var glyphs = new object[group.Children.Count];
+            var labels = new TranslateTransform[group.Children.Count];
             var check = (Geometry)Window.Resources["CheckMark"];
             int shown = -1, revision = 0;
             // Radio buttons handle input/accessibility only. No destination state layer
@@ -227,7 +266,13 @@ namespace RamOptimizer
                 }
                 focus.CornerRadius = new CornerRadius(0);
                 double x = selected * frame.ActualWidth / group.Columns;
-                Animate(motion, TranslateTransform.XProperty, x, animate ? 260 : 0, EasingMode.EaseInOut, () => {
+                int ms = animate ? TravelTime(Math.Abs(x - motion.X), frame.ActualWidth / group.Columns, 260) : 0;
+                // Leave the icon column in layout. Slide text-only labels into place
+                // with the selection so revealing the check never shifts the text.
+                for (int i = 0; i < labels.Length; i++)
+                    if (labels[i] != null)
+                        Animate(labels[i], TranslateTransform.XProperty, i == selected ? 0 : -13, ms, EasingMode.EaseInOut);
+                Animate(motion, TranslateTransform.XProperty, x, ms, EasingMode.EaseInOut, () => {
                     if (request != revision) return;
                     shown = selected;
                     var item = (RadioButton)group.Children[shown];
@@ -238,7 +283,9 @@ namespace RamOptimizer
                 });
             };
             frame.SizeChanged += (s, e) => {
-                frame.Clip = new RectangleGeometry(new Rect(e.NewSize), 20, 20);
+                var mask = new RectangleGeometry(new Rect(e.NewSize), 20, 20);
+                mask.Freeze();
+                frame.Clip = mask;
                 position(false);
             };
             for (int i = 0; i < group.Children.Count; i++)
@@ -247,6 +294,12 @@ namespace RamOptimizer
                 var item = (RadioButton)group.Children[i];
                 glyphs[i] = item.Tag;
                 item.Style = (Style)Window.Resources["Segment"];
+                if (glyphs[i] == null)
+                {
+                    item.ApplyTemplate();
+                    var row = (StackPanel)item.Template.FindName("LabelRow", item);
+                    row.RenderTransform = labels[i] = new TranslateTransform();
+                }
                 item.IsChecked = item.IsTabStop = i == selected;
                 item.Checked += (s, e) => {
                     ((RadioButton)group.Children[selected]).IsTabStop = false;
@@ -388,6 +441,7 @@ namespace RamOptimizer
         }
         private void Show(string title, string label, Action callback)
         {
+            Cues.ChangePage();
             previousFocus = Keyboard.FocusedElement;
             editing = true;
             confirm = callback;
@@ -414,6 +468,7 @@ namespace RamOptimizer
         private void Hide(Action after = null)
         {
             if (!editing || leaving) return;
+            Cues.ChangePage();
             leaving = true;
             confirm = null;
             var overlay = Get<Grid>("Overlay");
@@ -446,9 +501,113 @@ namespace RamOptimizer
         private CheckBox Toggle(string text, bool value)
         {
             var box = new CheckBox { Content = text, IsChecked = value };
+            SetupSwitch(box);
             Body.Children.Add(box);
             return box;
         }
+        // A single transform moves the two clipped fills, end marker mask and handle.
+        // RangeBase still supplies keyboard navigation, value events and accessibility.
+        internal sealed class ThresholdSlider : Slider
+        {
+            private readonly Dashboard owner;
+            private readonly TranslateTransform motion = new TranslateTransform();
+            private double span, origin, offset;
+            private bool dragging;
+            private Grid handle;
+
+            internal ThresholdSlider(Dashboard page)
+            {
+                owner = page;
+                Style = (Style)page.Window.Resources[typeof(Slider)];
+                ValueChanged += (s, e) => { if (!dragging && span > 0) Settle(true); };
+                PreviewMouseLeftButtonDown += (s, e) => {
+                    if (span <= 0 || !CaptureMouse()) return;
+                    Focus();
+                    Press(e.GetPosition(this).X);
+                    e.Handled = true;
+                };
+                PreviewMouseMove += (s, e) => {
+                    if (!IsMouseCaptured) return;
+                    Drag(e.GetPosition(this).X);
+                    e.Handled = true;
+                };
+                PreviewMouseLeftButtonUp += (s, e) => {
+                    if (!IsMouseCaptured) return;
+                    Drag(e.GetPosition(this).X);
+                    ReleaseMouseCapture();
+                    e.Handled = true;
+                };
+                LostMouseCapture += (s, e) => EndDrag();
+            }
+
+            public override void OnApplyTemplate()
+            {
+                base.OnApplyTemplate();
+                var rail = (Grid)GetTemplateChild("Rail");
+                handle = (Grid)GetTemplateChild("Handle");
+                var sweep = (Canvas)GetTemplateChild("Sweep");
+                var before = (Border)GetTemplateChild("Before");
+                var after = (Border)GetTemplateChild("After");
+                var mark = (Grid)GetTemplateChild("StopMark");
+                handle.RenderTransform = sweep.RenderTransform = motion;
+                rail.SizeChanged += (s, e) => {
+                    double width = e.NewSize.Width;
+                    span = Math.Max(0, width - handle.Width);
+                    before.Width = after.Width = width;
+                    Canvas.SetLeft(before, -width);
+                    var mask = new RectangleGeometry(new Rect(e.NewSize), 8, 8);
+                    mask.Freeze();
+                    rail.Clip = mask;
+                    mark.Clip = new RectangleGeometry(new Rect(handle.Width, 0, width, e.NewSize.Height)) { Transform = motion };
+                    Settle(false);
+                };
+            }
+
+            private void Settle(bool animate)
+            {
+                double x = span * (Value - Minimum) / (Maximum - Minimum);
+                int ms = animate ? TravelTime(Math.Abs(x - motion.X), span, 195) : 0;
+                owner.Animate(motion, TranslateTransform.XProperty, x, ms, EasingMode.EaseInOut);
+            }
+
+            internal void Press(double pointer)
+            {
+                origin = pointer;
+                double relative = origin - motion.X;
+                dragging = relative >= 0 && relative <= handle.Width;
+                offset = dragging ? relative : handle.Width / 2;
+                MoveTo(pointer);
+            }
+
+            internal void Drag(double pointer)
+            {
+                if (!dragging && Math.Abs(pointer - origin) < 2) return;
+                dragging = true;
+                MoveTo(pointer);
+            }
+
+            private void MoveTo(double pointer)
+            {
+                if (span <= 0) return;
+                double x = Math.Max(0, Math.Min(span, pointer - offset));
+                // Remove the previous clock once, then write just the displayed position.
+                if (dragging)
+                {
+                    if (motion.HasAnimatedProperties) motion.BeginAnimation(TranslateTransform.XProperty, null);
+                    motion.X = x;
+                }
+                double ticks = (Maximum - Minimum) / TickFrequency;
+                Value = Minimum + TickFrequency * Math.Round(x / span * ticks, MidpointRounding.AwayFromZero);
+            }
+
+            internal void EndDrag()
+            {
+                if (!dragging) return;
+                dragging = false;
+                Settle(true);
+            }
+        }
+
         private void Settings()
         {
             Show(ui["SettingsTitle"], ui["Save"], null);
@@ -461,7 +620,7 @@ namespace RamOptimizer
             SetupSegments(picker, Array.IndexOf(UiText.Choices, language), index => language = UiText.Choices[index]);
             Body.Children.Add(picker);
             var title = Note(ui.Format("ThresholdValue", prefs.Threshold), true);
-            var slider = new Slider { Minimum = 60, Maximum = 95, TickFrequency = 5, IsSnapToTickEnabled = true,
+            var slider = new ThresholdSlider(this) { Minimum = 60, Maximum = 95, TickFrequency = 5, IsSnapToTickEnabled = true,
                 SmallChange = 5, LargeChange = 5, Value = prefs.Threshold, Margin = new Thickness(0, 0, 0, 4) };
             AutomationProperties.SetName(slider, ui["Threshold"]);
             Body.Children.Add(slider);
