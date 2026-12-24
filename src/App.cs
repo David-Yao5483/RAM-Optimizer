@@ -21,7 +21,7 @@ using Shape = System.Windows.Shapes.Path;
 
 [assembly: AssemblyTitle("内存助手")]
 [assembly: AssemblyProduct("RAM Optimizer")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
 
 namespace RamOptimizer
 {
@@ -66,6 +66,12 @@ namespace RamOptimizer
             "M6 5 H14 Q17 5 18 10 L19 15 Q19 18 16 16 L13 13 H7 L4 16 Q1 18 1 15 L2 10 Q3 5 6 5 Z M5 9.5 H9 M7 7.5 V11.5 M13 10.5 H13.3 M15 8.5 H15.3",
             "M1 6 L10 1 L19 6 L10 11 Z M1 10 L10 15 L19 10 M1 14 L10 19 L19 14" };
         private Snapshot current;
+        private readonly ArcSegment gauge = new ArcSegment { Size = new Size(98, 98), SweepDirection = SweepDirection.Clockwise };
+        private readonly TranslateTransform marker = new TranslateTransform();
+        private int lastPercent = -1, lastArc = -1;
+        private long lastUsed = -1, lastAvailable = -1, lastTotal = -1;
+        private Run usedText, availableText, totalText;
+        private TextBlock percentText, statusText;
         private bool running, editing, leaving;
         private IInputElement previousFocus;
         private Action confirm;
@@ -145,6 +151,9 @@ namespace RamOptimizer
             }
             SetupSegments(Get<ContentControl>("ModePicker"), prefs.Mode, SelectMode);
             DrawBackground();
+            Window.StateChanged += (s, e) => {
+                if (Window.WindowState != WindowState.Minimized && !running) Tick();
+            };
             Refresh();
             timer.Tick += (s, e) => Tick();
         }
@@ -181,7 +190,12 @@ namespace RamOptimizer
             var motion = new DoubleAnimation(from, value, TimeSpan.FromMilliseconds(milliseconds)) {
                 FillBehavior = FillBehavior.Stop, EasingFunction = new SineEase { EasingMode = easing }
             };
-            if (finished != null) motion.Completed += (s, e) => finished();
+            if (finished != null) motion.Completed += (s, e) => {
+                // Don't keep a dismissed dialog's controls alive through its last animation clock.
+                var callback = finished;
+                finished = null;
+                if (callback != null) callback();
+            };
             animatable.BeginAnimation(property, motion, HandoffBehavior.SnapshotAndReplace);
         }
         // The selection and focus ring travel together, including on a reversed transition.
@@ -197,11 +211,31 @@ namespace RamOptimizer
             var focus = (Border)host.Template.FindName("FocusRing", host);
             var motion = new TranslateTransform();
             fill.RenderTransform = motion;
+            var glyphs = new object[group.Children.Count];
+            var check = (Geometry)Window.Resources["CheckMark"];
+            int shown = -1, revision = 0;
+            // Radio buttons handle input/accessibility only. No destination state layer
+            // or check mark can appear ahead of the animated surface.
             Action<bool> position = animate => {
+                int request = ++revision;
+                if (shown >= 0 && shown != selected)
+                {
+                    var previous = (RadioButton)group.Children[shown];
+                    previous.Tag = glyphs[shown];
+                    previous.ClearValue(Control.ForegroundProperty);
+                    shown = -1;
+                }
+                focus.CornerRadius = new CornerRadius(0);
                 double x = selected * frame.ActualWidth / group.Columns;
-                focus.CornerRadius = selected == 0 ? new CornerRadius(20, 0, 0, 20) :
-                    selected == group.Columns - 1 ? new CornerRadius(0, 20, 20, 0) : new CornerRadius(0);
-                Animate(motion, TranslateTransform.XProperty, x, animate ? 260 : 0, EasingMode.EaseInOut);
+                Animate(motion, TranslateTransform.XProperty, x, animate ? 260 : 0, EasingMode.EaseInOut, () => {
+                    if (request != revision) return;
+                    shown = selected;
+                    var item = (RadioButton)group.Children[shown];
+                    item.Tag = check;
+                    item.Foreground = (Brush)Window.Resources["OnSecondaryContainer"];
+                    focus.CornerRadius = shown == 0 ? new CornerRadius(19, 0, 0, 19) :
+                        shown == group.Columns - 1 ? new CornerRadius(0, 19, 19, 0) : new CornerRadius(0);
+                });
             };
             frame.SizeChanged += (s, e) => {
                 frame.Clip = new RectangleGeometry(new Rect(e.NewSize), 20, 20);
@@ -211,6 +245,7 @@ namespace RamOptimizer
             {
                 int index = i;
                 var item = (RadioButton)group.Children[i];
+                glyphs[i] = item.Tag;
                 item.Style = (Style)Window.Resources["Segment"];
                 item.IsChecked = item.IsTabStop = i == selected;
                 item.Checked += (s, e) => {
@@ -221,6 +256,7 @@ namespace RamOptimizer
                     changed(index);
                 };
             }
+            position(false);
             group.PreviewKeyDown += (s, e) => {
                 int index, count = group.Children.Count;
                 switch (e.Key)
@@ -256,52 +292,79 @@ namespace RamOptimizer
             double a = (145 + 250 * fraction) * Math.PI / 180;
             return new Point(124 + 98 * Math.Cos(a), 109 + 98 * Math.Sin(a));
         }
-        private static Geometry Arc(double fraction)
-        {
-            var geo = new StreamGeometry();
-            using (var ctx = geo.Open())
-            {
-                ctx.BeginFigure(Dial(0), false, false);
-                ctx.ArcTo(Dial(fraction), new Size(98, 98), 0, fraction > .72, SweepDirection.Clockwise, true, false);
-            }
-            geo.Freeze();
-            return geo;
-        }
         private void DrawBackground()
         {
-            Get<Shape>("Track").Data = Arc(1);
-            Get<Shape>("ValueArc").Stroke = new LinearGradientBrush(Color.FromRgb(41, 183, 124), Color.FromRgb(0, 109, 92),
-                new Point(28, 160), new Point(185, 30)) { MappingMode = BrushMappingMode.Absolute };
-            var art = Get<Canvas>("Waves");
-            var ink = Paint("#399B83");
-            for (int i = 0; i < 13; i++)
+            usedText = Get<Run>("Used");
+            availableText = Get<Run>("Available");
+            totalText = Get<Run>("Total");
+            percentText = Label("Percent");
+            statusText = Label("Status");
+            Get<System.Windows.Shapes.Ellipse>("Marker").RenderTransform = marker;
+            var track = new StreamGeometry();
+            using (var ctx = track.Open())
             {
-                var curve = new PathFigure { StartPoint = new Point(-10, 57 + i * 6) };
-                curve.Segments.Add(new BezierSegment(new Point(56, 59 + i * 7), new Point(40, 241 + i * 3),
-                    new Point(194, 187 + i * 6), true));
-                curve.Segments.Add(new BezierSegment(new Point(300, 145 + i * 8), new Point(262, 80 + i * 8),
-                    new Point(389, 58 + i * 8), true));
-                art.Children.Add(new Shape { Data = new PathGeometry(new[] { curve }), Stroke = ink, StrokeThickness = 1, Opacity = .12,
-                    OpacityMask = new LinearGradientBrush(new GradientStopCollection {
-                        new GradientStop(Colors.Black,0), new GradientStop(Colors.Transparent,.37),
-                        new GradientStop(Colors.Transparent,.63), new GradientStop(Colors.Black,1) },0) });
+                ctx.BeginFigure(Dial(0), false, false);
+                ctx.ArcTo(Dial(1), gauge.Size, 0, true, SweepDirection.Clockwise, true, false);
             }
+            track.Freeze();
+            Get<Shape>("Track").Data = track;
+            var value = Get<Shape>("ValueArc");
+            value.Data = new PathGeometry(new[] { new PathFigure(Dial(0), new[] { gauge }, false) });
+            var brush = new LinearGradientBrush(Color.FromRgb(41, 183, 124), Color.FromRgb(0, 109, 92),
+                new Point(28, 160), new Point(185, 30)) { MappingMode = BrushMappingMode.Absolute };
+            brush.Freeze();
+            value.Stroke = brush;
+            // A single frozen stroke replaces 13 paths and 13 intermediate opacity masks.
+            var waves = new StreamGeometry();
+            using (var ctx = waves.Open())
+            {
+                for (int i = 0; i < 13; i++)
+                {
+                    ctx.BeginFigure(new Point(-10, 57 + i * 6), false, false);
+                    ctx.BezierTo(new Point(56, 59 + i * 7), new Point(40, 241 + i * 3), new Point(194, 187 + i * 6), true, false);
+                    ctx.BezierTo(new Point(300, 145 + i * 8), new Point(262, 80 + i * 8), new Point(389, 58 + i * 8), true, false);
+                }
+            }
+            waves.Freeze();
+            var ink = Color.FromArgb(31, 57, 155, 131);
+            var clear = Color.FromArgb(0, 57, 155, 131);
+            var fade = new LinearGradientBrush(new GradientStopCollection {
+                new GradientStop(ink, 0), new GradientStop(clear, .37),
+                new GradientStop(clear, .63), new GradientStop(ink, 1) }, 0);
+            fade.Freeze();
+            Get<Canvas>("Waves").Children.Add(new Shape { Data = waves, Stroke = fade, StrokeThickness = 1 });
+        }
+        private static void UpdateSize(Run text, long bytes, ref long last)
+        {
+            long tenths = (long)Math.Round(bytes / 1073741824d * 10, MidpointRounding.AwayFromZero);
+            if (last == tenths) return;
+            text.Text = Snapshot.Size(bytes);
+            last = tenths;
         }
         internal void Draw(Snapshot sample)
         {
             current = sample;
             int percent = (int)Math.Round(sample.Percent);
-            double fraction = Math.Min(1, Math.Max(0, sample.Percent / 100));
-            Label("Percent").Text = percent.ToString();
-            Get<Shape>("ValueArc").Data = Arc(fraction);
-            Point p = Dial(fraction);
-            var dot = Get<System.Windows.Shapes.Ellipse>("Marker");
-            Canvas.SetLeft(dot, p.X - 6);
-            Canvas.SetTop(dot, p.Y - 6);
-            Get<Run>("Total").Text = Snapshot.Size(sample.Total);
-            Get<Run>("Used").Text = Snapshot.Size(sample.Used);
-            Get<Run>("Available").Text = Snapshot.Size(sample.Available);
-            var state = Label("Status");
+            if (percent != lastPercent)
+            {
+                percentText.Text = percent.ToString();
+                lastPercent = percent;
+            }
+            // 0.01 percentage point moves the arc by less than 0.05 DIP.
+            int arc = Math.Max(0, Math.Min(10000, (int)Math.Round(sample.Percent * 100)));
+            if (lastArc != arc)
+            {
+                var p = Dial(arc / 10000d);
+                gauge.IsLargeArc = arc > 7200;
+                gauge.Point = p;
+                marker.X = p.X - 6;
+                marker.Y = p.Y - 6;
+                lastArc = arc;
+            }
+            UpdateSize(totalText, sample.Total, ref lastTotal);
+            UpdateSize(usedText, sample.Used, ref lastUsed);
+            UpdateSize(availableText, sample.Available, ref lastAvailable);
+            var state = statusText;
             string newState = ui[percent >= 90 ? "Low" : percent >= 75 ? "High" : "Normal"];
             if (newState != state.Text)
             {
@@ -313,7 +376,12 @@ namespace RamOptimizer
         private void Tick()
         {
             if (running) return;
-            try { Draw(Memory.Sample()); Btn("Go").IsEnabled = true; }
+            try
+            {
+                current = Memory.Sample();
+                if (Window.WindowState != WindowState.Minimized) Draw(current);
+                if (!editing && !Btn("Go").IsEnabled) Btn("Go").IsEnabled = true;
+            }
             catch (Win32Exception) { Label("Status").Text = ui["Unavailable"]; Btn("Go").IsEnabled = false; return; }
             if (pressure.Ready(Now, current.Percent, prefs.Threshold, prefs.Auto && !editing))
                 Run(true, ActionSet.None);
@@ -335,9 +403,13 @@ namespace RamOptimizer
             Get<ScrollViewer>("Scroller").ScrollToTop();
             Btn("Dismiss").Focus();
             var card = Get<Border>("DialogCard");
+            // Composite the card as one surface during motion. Restore vector text
+            // for editing and release the surface as soon as the transition ends.
+            if (Window.IsVisible && SystemParameters.ClientAreaAnimation) card.CacheMode = new BitmapCache();
             Animate(Get<Border>("Scrim"), UIElement.OpacityProperty, 1, 180, EasingMode.EaseOut);
             Animate(card, UIElement.OpacityProperty, 1, 160, EasingMode.EaseOut);
-            Animate(card.RenderTransform, TranslateTransform.YProperty, 0, 220, EasingMode.EaseOut);
+            Animate(card.RenderTransform, TranslateTransform.YProperty, 0, 220, EasingMode.EaseOut,
+                () => card.CacheMode = null);
         }
         private void Hide(Action after = null)
         {
@@ -347,10 +419,13 @@ namespace RamOptimizer
             var overlay = Get<Grid>("Overlay");
             overlay.IsHitTestVisible = false;
             var card = Get<Border>("DialogCard");
+            if (Window.IsVisible && SystemParameters.ClientAreaAnimation && card.CacheMode == null)
+                card.CacheMode = new BitmapCache();
             Animate(Get<Border>("Scrim"), UIElement.OpacityProperty, 0, 150, EasingMode.EaseInOut);
             Animate(card.RenderTransform, TranslateTransform.YProperty, 16, 150, EasingMode.EaseIn);
             Animate(card, UIElement.OpacityProperty, 0, 150, EasingMode.EaseInOut, () => {
                 overlay.Visibility = Visibility.Collapsed;
+                card.CacheMode = null;
                 Body.Children.Clear();
                 Get<Grid>("Home").IsEnabled = true;
                 Get<Grid>("TitleBar").IsEnabled = true;
