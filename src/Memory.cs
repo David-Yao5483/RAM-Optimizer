@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace RamOptimizer
@@ -74,6 +75,10 @@ namespace RamOptimizer
 
         [DllImport("psapi.dll")] private static extern bool EmptyWorkingSet(IntPtr process);
         [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll")] private static extern int GetCurrentProcessId();
+        [DllImport("kernel32.dll")] private static extern bool ProcessIdToSessionId(int id, out int session);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
         [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(int access, bool inherit, int id);
         [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll")] private static extern bool IsProcessCritical(IntPtr process, out bool critical);
@@ -82,6 +87,8 @@ namespace RamOptimizer
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int id);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+        private const uint GW_OWNER = 4;
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
         private delegate bool WindowVisitor(IntPtr hwnd, IntPtr arg);
         [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor visitor, IntPtr arg);
 
@@ -104,23 +111,40 @@ namespace RamOptimizer
             return true;
         }
 
-        // A minimized secondary window must not qualify an otherwise visible app.
+        // Start from visible, minimized, unowned windows. Avoid taking a snapshot of
+        // every process and its threads just to find a handful of candidates.
+        internal static HashSet<int> MinimizedCandidates()
+        {
+            var ids = new HashSet<int>();
+            int self = GetCurrentProcessId(), session;
+            if (!ProcessIdToSessionId(self, out session)) return ids;
+            EnumWindows(delegate(IntPtr hwnd, IntPtr arg) {
+                if (!IsWindowVisible(hwnd) || !IsIconic(hwnd) || GetWindow(hwnd, GW_OWNER) != IntPtr.Zero) return true;
+                int id, otherSession;
+                if (GetWindowThreadProcessId(hwnd, out id) != 0 && id != self &&
+                    ProcessIdToSessionId(id, out otherSession) && otherSession == session) ids.Add(id);
+                return true;
+            }, IntPtr.Zero);
+            return ids;
+        }
+
+        // Recheck all windows just before trimming, including owned and restored windows.
         private static bool MinimizedOnly(int id)
         {
-            bool minimized = false, other = false;
-            EnumWindows(delegate(IntPtr hwnd, IntPtr arg) {
+            bool minimized = false;
+            bool complete = EnumWindows(delegate(IntPtr hwnd, IntPtr arg) {
                 int pid;
                 GetWindowThreadProcessId(hwnd, out pid);
                 if (pid == id && IsWindowVisible(hwnd))
                 {
-                    if (IsIconic(hwnd)) minimized = true;
-                    else other = true;
+                    if (!IsIconic(hwnd)) return false;
+                    if (GetWindow(hwnd, GW_OWNER) == IntPtr.Zero) minimized = true;
                 }
                 return true;
             }, IntPtr.Zero);
             int foreground;
             GetWindowThreadProcessId(GetForegroundWindow(), out foreground);
-            return minimized && !other && foreground != id;
+            return complete && minimized && foreground != id;
         }
 
         private static bool Eligible(IntPtr handle, int id, SecurityIdentifier user)
@@ -136,33 +160,42 @@ namespace RamOptimizer
             finally { CloseHandle(token); }
         }
 
+        internal static string ImageName(IntPtr handle, StringBuilder path)
+        {
+            int size = path.Capacity;
+            if (!QueryFullProcessImageName(handle, 0, path, ref size))
+            {
+                const int insufficientBuffer = 122;
+                if (Marshal.GetLastWin32Error() != insufficientBuffer) return null;
+                size = path.EnsureCapacity(32768);
+                if (!QueryFullProcessImageName(handle, 0, path, ref size)) return null;
+            }
+            return Path.GetFileNameWithoutExtension(path.ToString());
+        }
+
         public static void Local(bool background, string excluded, RunReport report)
         {
             int count = 0, failed = 0;
             if (background)
             {
-                using (var current = Process.GetCurrentProcess())
+                var path = new StringBuilder(512);
                 using (var user = WindowsIdentity.GetCurrent())
                 {
-                    foreach (var p in Process.GetProcesses())
-                    using (p)
+                    var sid = user.User;
+                    foreach (int id in MinimizedCandidates())
                     {
+                        IntPtr handle = OpenProcess(0x1100, false, id); // QUERY_LIMITED_INFORMATION | SET_QUOTA
+                        if (handle == IntPtr.Zero) continue;
                         try
                         {
-                            if (p.Id == current.Id || p.SessionId != current.SessionId ||
-                                p.MainWindowHandle == IntPtr.Zero || !IsIconic(p.MainWindowHandle)) continue;
-                            IntPtr handle = OpenProcess(0x1100, false, p.Id); // QUERY_LIMITED_INFORMATION | SET_QUOTA
-                            if (handle == IntPtr.Zero) continue;
-                            try
-                            {
-                                if (!AllowedName(p.ProcessName, excluded) || !Eligible(handle, p.Id, user.User)) continue;
-                                if (EmptyWorkingSet(handle)) count++; else failed++;
-                            }
-                            finally { CloseHandle(handle); }
+                            if (!AllowedName(ImageName(handle, path), excluded) ||
+                                !Eligible(handle, id, sid)) continue;
+                            if (EmptyWorkingSet(handle)) count++; else failed++;
                         }
                         catch (InvalidOperationException) { }
                         catch (Win32Exception) { }
                         catch (ArgumentException) { }
+                        finally { CloseHandle(handle); }
                     }
                 }
             }
