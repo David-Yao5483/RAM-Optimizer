@@ -11,6 +11,7 @@ namespace RamOptimizer
         internal bool Auto, Background = true, GameLow = true;
         internal ActionSet Deep = ActionSet.Deep;
         internal string Excluded = "";
+        internal string Language = "system";
         internal readonly List<string> Records = new List<string>();
         private readonly string folder;
 
@@ -34,6 +35,7 @@ namespace RamOptimizer
                         GameLow = data[4] != "False";
                         if (int.TryParse(data[5], out n) && Memory.Valid((ActionSet)n)) Deep = (ActionSet)n;
                         Excluded = data[6];
+                        if (data.Length > 7 && Array.IndexOf(UiText.Choices, data[7]) >= 0) Language = data[7];
                     }
                 }
                 var history = Path.Combine(path, "history.txt");
@@ -62,7 +64,7 @@ namespace RamOptimizer
                 Directory.CreateDirectory(folder);
                 File.WriteAllLines(Path.Combine(folder, "preferences.txt"), new string[] {
                     Mode.ToString(), Threshold.ToString(), Auto.ToString(), Background.ToString(), GameLow.ToString(),
-                    ((int)Deep).ToString(), Excluded.Replace("\r", "").Replace("\n", ",") }, Encoding.UTF8);
+                    ((int)Deep).ToString(), Excluded.Replace("\r", "").Replace("\n", ","), Language }, Encoding.UTF8);
                 File.WriteAllLines(Path.Combine(folder, "history.txt"),
                     Records.ConvertAll(x => x.Replace("\n", "|")), Encoding.UTF8);
                 return true;

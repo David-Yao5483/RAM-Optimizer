@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -20,7 +21,7 @@ using Shape = System.Windows.Shapes.Path;
 
 [assembly: AssemblyTitle("内存助手")]
 [assembly: AssemblyProduct("RAM Optimizer")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace RamOptimizer
 {
@@ -36,9 +37,14 @@ namespace RamOptimizer
             bool first;
             using (var instance = new System.Threading.Mutex(true, @"Local\RAMOptimizer.Main.1", out first))
             {
-                if (!first) { MessageBox.Show("内存助手已在运行，请从任务栏打开。", "内存助手"); return 0; }
-                var app = new Application();
                 var prefs = new Preferences(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RAMOptimizer"));
+                if (!first)
+                {
+                    var ui = new UiText(prefs.Language);
+                    MessageBox.Show(ui["AlreadyRunning"], ui["AppTitle"]);
+                    return 0;
+                }
+                var app = new Application();
                 var main = new Dashboard(prefs);
                 main.Start();
                 return app.Run(main.Window);
@@ -54,7 +60,7 @@ namespace RamOptimizer
         private readonly DispatcherTimer saveDelay = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Pressure pressure = new Pressure();
-        private readonly string[] modes = { "智能", "游戏", "深度" };
+        private UiText ui;
         private readonly string[] icons = {
             "M10 1 L11.5 7.5 L18 10 L11.5 12.5 L10 19 L7.5 12.5 L1 10 L7.5 7.5 Z",
             "M6 5 H14 Q17 5 18 10 L19 15 Q19 18 16 16 L13 13 H7 L4 16 Q1 18 1 15 L2 10 Q3 5 6 5 Z M5 9.5 H9 M7 7.5 V11.5 M13 10.5 H13.3 M15 8.5 H15.3",
@@ -63,12 +69,7 @@ namespace RamOptimizer
         private bool running, editing, leaving;
         private IInputElement previousFocus;
         private Action confirm;
-        private readonly Brush primary = Paint("#006B57");
-        private readonly Brush inactive = Paint("#304C46");
-        private readonly Geometry check = Geometry.Parse("M3 10 L8 15 L17 5");
-        private readonly Shape[] symbols = new Shape[3];
-        private readonly Geometry[] glyphs = new Geometry[3];
-        private readonly TextBlock[] captions = new TextBlock[3];
+        private Brush Primary { get { return (Brush)Window.Resources["Primary"]; } }
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int length);
         private static Brush Paint(string color)
@@ -85,8 +86,11 @@ namespace RamOptimizer
         internal Dashboard(Preferences options)
         {
             prefs = options;
+            Application.Current.Resources["HalfHeight"] = new PillRadius();
             using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))
                 Window = (Window)XamlReader.Load(stream);
+            ui = new UiText(prefs.Language);
+            ui.Apply(Window);
             // Keep WS_CAPTION and WS_MINIMIZEBOX for Explorer and DWM. Only the visuals are custom.
             WindowChrome.SetWindowChrome(Window, new WindowChrome {
                 CaptionHeight = 0, ResizeBorderThickness = new Thickness(0),
@@ -112,8 +116,8 @@ namespace RamOptimizer
                 saveDelay.Stop();
                 if (!prefs.Save() && !editing && !running)
                 {
-                    Show("未能保存", "知道了", null);
-                    Note("无法写入本地设置，本次更改仅在当前会话生效。");
+                    Show(ui["SaveError"], ui["OK"], null);
+                    Note(ui["SaveHelp"]);
                 }
             };
             Window.Closed += (s, e) => {
@@ -132,36 +136,27 @@ namespace RamOptimizer
             var toggle = Get<CheckBox>("Auto");
             toggle.IsChecked = prefs.Auto;
             toggle.Click += (s, e) => { prefs.Auto = toggle.IsChecked == true; Save(); };
-            var group = Get<System.Windows.Controls.Primitives.UniformGrid>("Modes");
-            for (int i = 0; i < 3; i++)
+            var modes = Get<UniformGrid>("Modes");
+            for (int i = 0; i < icons.Length; i++)
             {
-                int index = i;
-                var button = new Button { FontSize = 14, Template = (ControlTemplate)Window.Resources["ModeButton"],
-                    FocusVisualStyle = (Style)Window.Resources["PillFocus"] };
-                var row = new StackPanel { Orientation = Orientation.Horizontal };
-                var icon = new Canvas { Width = 20, Height = 20, Margin = new Thickness(0, 0, 7, 0) };
-                glyphs[i] = Geometry.Parse(icons[i]);
-                symbols[i] = new Shape { StrokeLineJoin = PenLineJoin.Round, StrokeThickness = 1.8,
-                    StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
-                icon.Children.Add(symbols[i]);
-                row.Children.Add(icon);
-                captions[i] = new TextBlock { Text = modes[i], VerticalAlignment = VerticalAlignment.Center };
-                row.Children.Add(captions[i]);
-                button.Content = row;
-                AutomationProperties.SetName(button, modes[i] + "模式");
-                button.Click += (s, e) => {
-                    if (prefs.Mode == index) return;
-                    prefs.Mode = index;
-                    Refresh();
-                    Save();
-                };
-                group.Children.Add(button);
+                var mode = new RadioButton { Tag = Geometry.Parse(icons[i]) };
+                mode.SetResourceReference(ContentControl.ContentProperty, "Mode" + i);
+                modes.Children.Add(mode);
             }
+            SetupSegments(Get<ContentControl>("ModePicker"), prefs.Mode, SelectMode);
             DrawBackground();
             Refresh();
             timer.Tick += (s, e) => Tick();
         }
         internal void Start() { Tick(); timer.Start(); }
+
+        private void SelectMode(int index)
+        {
+            if (prefs.Mode == index) return;
+            prefs.Mode = index;
+            Refresh();
+            Save();
+        }
 
         private void Save()
         {
@@ -177,7 +172,7 @@ namespace RamOptimizer
             double from = (double)target.GetValue(property);
             var animatable = (IAnimatable)target;
             target.SetValue(property, value);
-            if (!Window.IsVisible || !SystemParameters.ClientAreaAnimation || Math.Abs(from - value) < .001)
+            if (milliseconds == 0 || !Window.IsVisible || !SystemParameters.ClientAreaAnimation || Math.Abs(from - value) < .001)
             {
                 animatable.BeginAnimation(property, null);
                 if (finished != null) finished();
@@ -189,26 +184,71 @@ namespace RamOptimizer
             if (finished != null) motion.Completed += (s, e) => finished();
             animatable.BeginAnimation(property, motion, HandoffBehavior.SnapshotAndReplace);
         }
+        // The selection and focus ring travel together, including on a reversed transition.
+        private void SetupSegments(ContentControl host, int selected, Action<int> changed)
+        {
+            var group = (UniformGrid)host.Content;
+            if (selected < 0 || selected >= group.Children.Count) selected = 0;
+            host.Template = (ControlTemplate)Window.Resources["SegmentGroup"];
+            host.Focusable = false;
+            host.ApplyTemplate();
+            var frame = (Grid)host.Template.FindName("Segments", host);
+            var fill = (Border)host.Template.FindName("Selection", host);
+            var focus = (Border)host.Template.FindName("FocusRing", host);
+            var motion = new TranslateTransform();
+            fill.RenderTransform = motion;
+            Action<bool> position = animate => {
+                double x = selected * frame.ActualWidth / group.Columns;
+                focus.CornerRadius = selected == 0 ? new CornerRadius(20, 0, 0, 20) :
+                    selected == group.Columns - 1 ? new CornerRadius(0, 20, 20, 0) : new CornerRadius(0);
+                Animate(motion, TranslateTransform.XProperty, x, animate ? 260 : 0, EasingMode.EaseInOut);
+            };
+            frame.SizeChanged += (s, e) => {
+                frame.Clip = new RectangleGeometry(new Rect(e.NewSize), 20, 20);
+                position(false);
+            };
+            for (int i = 0; i < group.Children.Count; i++)
+            {
+                int index = i;
+                var item = (RadioButton)group.Children[i];
+                item.Style = (Style)Window.Resources["Segment"];
+                item.IsChecked = item.IsTabStop = i == selected;
+                item.Checked += (s, e) => {
+                    ((RadioButton)group.Children[selected]).IsTabStop = false;
+                    item.IsTabStop = true;
+                    selected = index;
+                    position(true);
+                    changed(index);
+                };
+            }
+            group.PreviewKeyDown += (s, e) => {
+                int index, count = group.Children.Count;
+                switch (e.Key)
+                {
+                    case Key.Left: case Key.Up: index = (selected + count - 1) % count; break;
+                    case Key.Right: case Key.Down: index = (selected + 1) % count; break;
+                    case Key.Home: index = 0; break;
+                    case Key.End: index = count - 1; break;
+                    default: return;
+                }
+                e.Handled = true;
+                var item = (RadioButton)group.Children[index];
+                item.IsChecked = true;
+                item.Focus();
+            };
+        }
         private void Refresh()
         {
-            var group = Get<System.Windows.Controls.Primitives.UniformGrid>("Modes");
-            var selection = Get<Border>("ModeSelection");
-            double destination = prefs.Mode * selection.Width;
-            if ((double)selection.RenderTransform.GetAnimationBaseValue(TranslateTransform.XProperty) != destination)
-                Animate(selection.RenderTransform, TranslateTransform.XProperty, destination, 260, EasingMode.EaseInOut);
-            for (int i = 0; i < 3; i++)
+            var group = Get<UniformGrid>("Modes");
+            for (int i = 0; i < group.Children.Count; i++)
             {
-                bool active = prefs.Mode == i;
-                var button = (Button)group.Children[i];
-                symbols[i].Data = active ? check : glyphs[i];
-                symbols[i].Stroke = button.Foreground = active ? primary : inactive;
-                captions[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
-                AutomationProperties.SetItemStatus(button, active ? "已选择" : "未选择");
+                var mode = (RadioButton)group.Children[i];
+                AutomationProperties.SetName(mode, ui.Format("ModeTitle", ui["Mode" + i]));
+                AutomationProperties.SetItemStatus(mode, ui[prefs.Mode == i ? "Selected" : "NotSelected"]);
             }
-            Label("Hint").Text = prefs.Mode == 0 ? (prefs.Background ? "整理本程序和已最小化的应用，保留前台工作集。" : "仅回收内存助手自身的闲置内存。") :
-                prefs.Mode == 1 ? (prefs.GameLow ? "保护游戏进程，整理最小化应用和低优先级待机页。" : "整理已最小化的应用，跳过前台和受保护进程。") :
-                "按配置整理系统内存，需要管理员权限，可能短暂卡顿。";
-            Label("AutoHint").Text = "使用率持续 15 秒达到 " + prefs.Threshold + "% 时智能优化";
+            Label("Hint").Text = ui[prefs.Mode == 0 ? (prefs.Background ? "SmartHint" : "SelfHint") :
+                prefs.Mode == 1 ? (prefs.GameLow ? "GameHint" : "GameLocalHint") : "DeepHint"];
+            Label("AutoHint").Text = ui.Format("AutoHint", prefs.Threshold);
         }
 
         private static Point Dial(double fraction)
@@ -262,12 +302,11 @@ namespace RamOptimizer
             Get<Run>("Used").Text = Snapshot.Size(sample.Used);
             Get<Run>("Available").Text = Snapshot.Size(sample.Available);
             var state = Label("Status");
-            string newState = percent >= 90 ? "内存紧张" : percent >= 75 ? "占用较高" : "状态良好";
+            string newState = ui[percent >= 90 ? "Low" : percent >= 75 ? "High" : "Normal"];
             if (newState != state.Text)
             {
                 state.Text = newState;
                 state.Foreground = Paint(percent >= 90 ? "#9D2827" : percent >= 75 ? "#7E5300" : "#075D48");
-                Get<System.Windows.Shapes.Ellipse>("Dot").Fill = state.Foreground;
                 Get<Border>("StatusChip").Background = Paint(percent >= 90 ? "#FFDAD6" : percent >= 75 ? "#FFE8B4" : "#B7EBD2");
             }
         }
@@ -275,7 +314,7 @@ namespace RamOptimizer
         {
             if (running) return;
             try { Draw(Memory.Sample()); Btn("Go").IsEnabled = true; }
-            catch (Win32Exception) { Label("Status").Text = "读取失败"; Btn("Go").IsEnabled = false; return; }
+            catch (Win32Exception) { Label("Status").Text = ui["Unavailable"]; Btn("Go").IsEnabled = false; return; }
             if (pressure.Ready(Now, current.Percent, prefs.Threshold, prefs.Auto && !editing))
                 Run(true, ActionSet.None);
         }
@@ -323,67 +362,90 @@ namespace RamOptimizer
         }
         private TextBlock Note(string text, bool bold = false)
         {
-            var note = new TextBlock { Text = text, FontSize = bold ? 15 : 13, LineHeight = bold ? 23 : 21,
-                TextWrapping = TextWrapping.Wrap, Foreground = Paint(bold ? "#173D34" : "#48605A"),
-                FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, Margin = new Thickness(0, 3, 4, 6) };
+            var note = new TextBlock { Text = text, FontSize = bold ? 16 : 14, LineHeight = bold ? 24 : 20,
+                TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Window.Resources[bold ? "OnSurface" : "OnSurfaceVariant"],
+                FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, Margin = new Thickness(0, 4, 0, 4) };
             Body.Children.Add(note);
             return note;
         }
         private CheckBox Toggle(string text, bool value)
         {
-            var box = new CheckBox { Content = text, IsChecked = value, Margin = new Thickness(0, 0, 4, 0) };
+            var box = new CheckBox { Content = text, IsChecked = value };
             Body.Children.Add(box);
             return box;
         }
         private void Settings()
         {
-            Show("设置", "保存设置", null);
-            var title = Note("自动优化阈值  ·  " + prefs.Threshold + "%", true);
+            Show(ui["SettingsTitle"], ui["Save"], null);
+            Note(ui["Language"], true);
+            var choices = new UniformGrid { Columns = 3 };
+            foreach (var name in new[] { ui["SystemLanguage"], "简体中文", "English" })
+                choices.Children.Add(new RadioButton { Content = name });
+            var picker = new ContentControl { Content = choices, Margin = new Thickness(0, 0, 0, 8) };
+            string language = prefs.Language;
+            SetupSegments(picker, Array.IndexOf(UiText.Choices, language), index => language = UiText.Choices[index]);
+            Body.Children.Add(picker);
+            var title = Note(ui.Format("ThresholdValue", prefs.Threshold), true);
             var slider = new Slider { Minimum = 60, Maximum = 95, TickFrequency = 5, IsSnapToTickEnabled = true,
-                SmallChange = 5, LargeChange = 5, Value = prefs.Threshold, Margin = new Thickness(2, 7, 6, 9) };
-            AutomationProperties.SetName(slider, "自动优化阈值");
-            slider.ValueChanged += (s, e) => title.Text = "自动优化阈值  ·  " + slider.Value + "%";
+                SmallChange = 5, LargeChange = 5, Value = prefs.Threshold, Margin = new Thickness(0, 0, 0, 4) };
+            AutomationProperties.SetName(slider, ui["Threshold"]);
             Body.Children.Add(slider);
-            Note("仅在本程序运行时启用。连续 15 秒达到阈值后执行智能模式，至少间隔 5 分钟。使用率需先降低至阈值以下 5 个百分点才会再次触发。");
-            Note("保护进程", true);
-            var list = new TextBox { Text = prefs.Excluded, FontSize = 14, MaxLength = 500, Padding = new Thickness(10, 9, 10, 9),
-                Background = Brushes.White, BorderBrush = Paint("#819F95"), MaxWidth = 328 };
-            AutomationProperties.SetName(list, "保护进程，逗号分隔");
+            var help = Note(ui.Format("ThresholdHelp", prefs.Threshold - 5));
+            slider.ValueChanged += (s, e) => {
+                title.Text = ui.Format("ThresholdValue", slider.Value);
+                help.Text = ui.Format("ThresholdHelp", slider.Value - 5);
+            };
+            Note(ui["Exclusions"], true);
+            var list = new TextBox { Text = prefs.Excluded, MaxLength = 500 };
+            AutomationProperties.SetName(list, ui["Exclusions"]);
             Body.Children.Add(list);
-            Note("输入进程名，用逗号分隔，如 chrome.exe, Code.exe。智能和游戏模式始终跳过前台、Java 和关键进程。全局操作不适用此名单。");
-            Note("系统提交量  " + Snapshot.Size(current.Commit) + " / " + Snapshot.Size(current.Limit) + " GB", true);
-            Note("内存压缩由 Windows 管理。不会更改页面文件、JVM 参数或结束进程。");
-            confirm = () => { prefs.Excluded = list.Text.Trim(); prefs.Threshold = (int)slider.Value; Refresh(); Save(); };
+            Note(ui["ExclusionsHelp"]);
+            Note(ui.Format("Committed", Snapshot.Size(current.Commit), Snapshot.Size(current.Limit)), true);
+            Note(ui["Compression"]);
+            confirm = () => {
+                prefs.Excluded = list.Text.Trim();
+                prefs.Threshold = (int)slider.Value;
+                if (prefs.Language != language)
+                {
+                    prefs.Language = language;
+                    ui = new UiText(language);
+                    ui.Apply(Window);
+                    if (Btn("Go").IsEnabled) Draw(current);
+                    else Label("Status").Text = ui["Unavailable"];
+                }
+                Refresh();
+                Save();
+            };
         }
         private void Configure(bool execute)
         {
-            Show(modes[prefs.Mode] + "模式", execute ? "确认并优化" : "保存配置", null);
+            Show(ui.Format("ModeTitle", ui["Mode" + prefs.Mode]), ui[execute ? "OptimizeLabel" : "Save"], null);
             if (prefs.Mode == 0)
             {
-                var bg = Toggle("整理已最小化的应用", prefs.Background);
-                Note("仅处理当前会话中属于你、所有可见窗口均最小化的应用。受保护进程会跳过。关闭此项后只整理本程序。");
-                Note("此配置也用于自动优化，不会请求管理员权限。");
+                var bg = Toggle(ui["SmartToggle"], prefs.Background);
+                Note(ui["SmartNote"]);
+                Note(ui["SmartAuto"]);
                 confirm = () => { prefs.Background = bg.IsChecked == true; Refresh(); Save(); };
                 return;
             }
             if (prefs.Mode == 1)
             {
-                var low = Toggle("清理低优先级待机页", prefs.GameLow);
-                Note("游戏模式会整理已最小化的应用。请把需要保护的其他游戏进程加入设置中的保护名单。");
-                Note("清理低优先级待机页需要管理员权限，影响全系统缓存，可能增加后续读盘。适合在进入游戏前按需使用。");
+                var low = Toggle(ui["GameToggle"], prefs.GameLow);
+                Note(ui["GameNote"]);
+                Note(ui["GameWarning"]);
                 confirm = () => {
                     prefs.GameLow = low.IsChecked == true; Refresh(); Save();
                     if (execute) Run(false, prefs.GameLow ? ActionSet.Low : ActionSet.None);
                 };
                 return;
             }
-            Note("将请求管理员权限。全局操作也会影响前台和受保护进程，可能增加磁盘读写或造成短暂卡顿。");
+            Note(ui["DeepWarning"]);
             var boxes = new CheckBox[Memory.Steps.Length];
             Action validate = () => Btn("Confirm").IsEnabled = Array.Exists(boxes, b => b.IsChecked == true);
             for (int i = 0; i < boxes.Length; i++)
             {
                 int n = i;
-                var box = boxes[n] = Toggle(Memory.Names[n], (prefs.Deep & Memory.Steps[n]) != 0);
+                var box = boxes[n] = Toggle(ui["Step" + n], (prefs.Deep & Memory.Steps[n]) != 0);
                 box.Click += (s, e) => {
                     if (box.IsChecked == true && (n == 2 || n == 3)) boxes[5 - n].IsChecked = false;
                     validate();
@@ -399,22 +461,22 @@ namespace RamOptimizer
         }
         private void History()
         {
-            Show("优化记录", "完成", null);
+            Show(ui["HistoryTitle"], ui["Done"], null);
             if (prefs.Records.Count == 0)
             {
-                Note("还没有优化记录", true);
-                Note("手动和自动优化后，这里会保留最近 30 次的时间、操作与可用内存变化。");
+                Note(ui["HistoryEmpty"], true);
+                Note(ui["HistoryNote"]);
                 return;
             }
-            var clear = new Button { Content = "清空记录", Height = 38, Width = 100, HorizontalAlignment = HorizontalAlignment.Right, Foreground = primary };
+            var clear = new Button { Content = ui["ClearHistory"], Height = 38, Padding = new Thickness(14,0,14,0), HorizontalAlignment = HorizontalAlignment.Right, Foreground = Primary };
             clear.Click += (s, e) => Hide(() => {
-                Show("清空优化记录？", "确认清空", () => { prefs.Records.Clear(); Save(); });
-                Note("将删除保存在本机的所有优化记录，此操作无法撤销。");
+                Show(ui["ClearTitle"], ui["Clear"], () => { prefs.Records.Clear(); Save(); });
+                Note(ui["ClearNote"]);
             });
             Body.Children.Add(clear);
             foreach (var row in prefs.Records)
             {
-                var lines = row.Split(new[] { '\n' }, 2);
+                var lines = RunReport.History(row, ui).Split(new[] { '\n' }, 2);
                 Note(lines[0], true);
                 if (lines.Length > 1) Note(lines[1]);
             }
@@ -432,59 +494,50 @@ namespace RamOptimizer
             running = true;
             Get<Grid>("Home").IsEnabled = false;
             Btn("Quit").IsEnabled = Btn("History").IsEnabled = Btn("Settings").IsEnabled = false;
-            Label("GoText").Text = "正在优化…";
+            Label("GoText").Text = ui["Running"];
             int mode = automatic ? 0 : prefs.Mode;
             var elapsed = Stopwatch.StartNew();
-            string title = automatic ? "自动优化" : modes[mode] + "优化";
-            string result, delta = null, amounts = null, details = null;
+            var report = new RunReport { Mode = automatic ? 3 : mode, Requested = (int)actions };
             try
             {
-                Snapshot before = Memory.Sample();
-                details = await Task.Run(() => {
-                    string system = actions != ActionSet.None ? Memory.SystemActions(actions) : "";
-                    string local = mode != 2 ? Memory.Local(mode == 1 || prefs.Background, prefs.Excluded) : "";
-                    return local + (local.Length > 0 && system.Length > 0 ? "\n" : "") + system;
+                report.Before = Memory.Sample().Available;
+                await Task.Run(() => {
+                    if (actions != ActionSet.None) report.Succeeded = Memory.SystemActions(actions);
+                    if (mode != 2) Memory.Local(mode == 1 || prefs.Background, prefs.Excluded, report);
                 });
                 await Task.Delay(650);
                 Draw(Memory.Sample());
-                delta = Snapshot.Delta(current.Available - before.Available);
-                amounts = (before.Available / 1048576.0).ToString("N0") + " MB  →  " +
-                    (current.Available / 1048576.0).ToString("N0") + " MB";
-                result = "可用内存变化  " + delta + "\n" + amounts + "\n" + details;
-                title += "结果";
+                report.After = current.Available;
             }
-            catch (Win32Exception e)
-            {
-                title += e.NativeErrorCode == 1223 ? "已取消" : "异常";
-                result = e.NativeErrorCode == 1223 ? "管理员授权已取消，未执行本次整理。" : e.Message;
-            }
-            catch (Exception e) { title += "异常"; result = e.Message; }
+            catch (Win32Exception e) { report.Error = e.NativeErrorCode; }
+            catch (Exception e) { report.Error = e.HResult; }
             finally
             {
                 pressure.Reset(Now);
                 running = false;
-                Label("GoText").Text = "立即优化";
+                Label("GoText").SetResourceReference(TextBlock.TextProperty, "OptimizeLabel");
                 Get<Grid>("Home").IsEnabled = true;
                 Btn("Quit").IsEnabled = Btn("History").IsEnabled = Btn("Settings").IsEnabled = true;
             }
-            prefs.Record(DateTime.Now.ToString("MM-dd HH:mm:ss") + "  ·  " + title + "\n" + result);
+            report.Time = DateTime.Now.ToString("MM-dd HH:mm:ss");
+            prefs.Record(report.Serialize());
             Save();
             if (!automatic)
             {
-                Show(title, "完成", null);
-                if (delta != null)
+                Show(report.Title(ui), ui["Done"], null);
+                if (!report.Error.HasValue)
                 {
                     var card = new StackPanel();
-                    card.Children.Add(new TextBlock { Text = delta,
-                        FontSize = 30, FontWeight = FontWeights.SemiBold, Foreground = primary, HorizontalAlignment = HorizontalAlignment.Center });
-                    card.Children.Add(new TextBlock { Text = "可用内存   " + amounts, FontSize = 13, Margin = new Thickness(0, 4, 0, 0),
+                    card.Children.Add(new TextBlock { Text = Snapshot.Delta(report.After - report.Before),
+                        FontSize = 30, FontWeight = FontWeights.SemiBold, Foreground = Primary, HorizontalAlignment = HorizontalAlignment.Center });
+                    card.Children.Add(new TextBlock { Text = ui.Format("AvailableChange", report.Amounts), FontSize = 13, Margin = new Thickness(0, 4, 0, 0),
                         Foreground = Paint("#355E54"), HorizontalAlignment = HorizontalAlignment.Center });
                     Body.Children.Add(new Border { Child = card, Background = Paint("#D9F3E8"), CornerRadius = new CornerRadius(20),
                         Padding = new Thickness(12, 16, 12, 16), Margin = new Thickness(0, 0, 0, 12) });
-                    Note(details, true);
-                    Note("用时 " + elapsed.Elapsed.TotalSeconds.ToString("0.0") + " 秒。可用内存也会随其他应用的活动变化。");
+                    Note(report.Details(ui), true);
+                    Note(ui.Format("Duration", elapsed.Elapsed.TotalSeconds.ToString("0.0")));
                 }
-                else Note(result);
+                else Note(report.Details(ui));
             }
         }
     }

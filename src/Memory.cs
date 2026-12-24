@@ -136,7 +136,7 @@ namespace RamOptimizer
             finally { CloseHandle(token); }
         }
 
-        public static string Local(bool background, string excluded)
+        public static void Local(bool background, string excluded, RunReport report)
         {
             int count = 0, failed = 0;
             if (background)
@@ -167,10 +167,9 @@ namespace RamOptimizer
                 }
             }
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized);
-            bool self = EmptyWorkingSet(GetCurrentProcess());
-            return (self ? "已整理本程序" : "本程序工作集裁剪失败") +
-                (background ? " · 已整理 " + count + " 个最小化应用" : "") +
-                (failed > 0 ? " · 失败 " + failed + " 个" : "");
+            report.Self = EmptyWorkingSet(GetCurrentProcess());
+            report.Background = background ? count : -1;
+            report.Failed = failed;
         }
 
         [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -221,8 +220,6 @@ namespace RamOptimizer
         }
         internal static readonly ActionSet[] Steps = { ActionSet.Working, ActionSet.Modified, ActionSet.Standby,
             ActionSet.Low, ActionSet.FileCache, ActionSet.Combine, ActionSet.Registry, ActionSet.Volumes };
-        internal static readonly string[] Names = { "全系统工作集", "写回已修改页", "全部待机页",
-            "低优先级待机页", "系统文件缓存", "合并相同内存页", "刷新注册表缓存", "写回固定磁盘缓存" };
 
         private static bool Apply(ActionSet step)
         {
@@ -259,21 +256,17 @@ namespace RamOptimizer
             return result;
         }
 
-        public static string SystemActions(ActionSet selected)
+        public static int SystemActions(ActionSet selected)
         {
-            if (!Valid(selected)) throw new ArgumentException("请至少选择一个有效的整理项目。");
+            if (!Valid(selected)) throw new Win32Exception(87);
             var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--system " + (int)selected)
                 { UseShellExecute = true, Verb = "runas", WorkingDirectory = Environment.SystemDirectory };
             using (var worker = Process.Start(start))
             {
                 worker.WaitForExit();
                 int result = worker.ExitCode;
-                if ((result & ~255) != Completed) throw new InvalidOperationException("未能完成系统操作，请检查管理员权限。");
-                List<string> failed = new List<string>(), completed = new List<string>();
-                for (int i = 0; i < Steps.Length; i++)
-                    if ((selected & Steps[i]) != 0) ((result & (int)Steps[i]) != 0 ? completed : failed).Add(Names[i]);
-                return (completed.Count == 0 ? "" : "完成：" + String.Join("、", completed)) +
-                    (failed.Count == 0 ? "" : (completed.Count > 0 ? "\n" : "") + "失败或不支持：" + String.Join("、", failed));
+                if ((result & ~255) != Completed) throw new Win32Exception(result == 2 ? 5 : 31);
+                return result & (int)selected;
             }
         }
     }

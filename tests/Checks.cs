@@ -8,6 +8,9 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
+using System.Windows.Input;
+using System.Globalization;
+using System.Linq;
 
 namespace RamOptimizer
 {
@@ -35,32 +38,45 @@ namespace RamOptimizer
             Check((style & (caption | systemMenu | minimize | maximize | resize)) == (caption | systemMenu | minimize)
                 && window.ShowInTaskbar, "native caption and minimize, no resizing or maximizing");
             Pump(350);
-            var track = (TranslateTransform)page.Get<Border>("ModeSelection").RenderTransform;
+            var picker = page.Get<ContentControl>("ModePicker");
+            var selection = (Border)picker.Template.FindName("Selection", picker);
+            var track = (TranslateTransform)selection.RenderTransform;
+            double step = selection.ActualWidth;
             var buttons = page.Get<UniformGrid>("Modes").Children;
             var toggle = page.Get<CheckBox>("Auto");
             var thumb = (TranslateTransform)((Grid)toggle.Template.FindName("thumb", toggle)).RenderTransform;
             var card = page.Get<Border>("DialogCard");
             var overlay = page.Get<Grid>("Overlay");
             int slideFrames = 0, switchFrames = 0, entryFrames = 0, exitFrames = 0;
+            int splitFrames = 0;
+            var focus = (Border)picker.Template.FindName("FocusRing", picker);
             bool exiting = false;
             EventHandler sample = (s, e) => {
-                if (track.X > 0 && track.X < 244) slideFrames++;
+                if (track.X > 0 && track.X < 2 * step)
+                {
+                    slideFrames++;
+                    if (Math.Abs(focus.TranslatePoint(new Point(), selection).X) > .1) splitFrames++;
+                }
                 if (thumb.X > 0 && thumb.X < 20) switchFrames++;
                 if (card.Opacity > 0 && card.Opacity < 1) { if (exiting) exitFrames++; else entryFrames++; }
             };
             CompositionTarget.Rendering += sample;
-            Click((Button)buttons[2]);
+            ((RadioButton)buttons[2]).IsChecked = true;
+            Check(((RadioButton)buttons[2]).FocusVisualStyle == null && VisualTreeHelper.GetParent(focus) == selection,
+                "one moving selection and focus ring");
             toggle.IsChecked = true;
             Pump(350);
-            Check(track.X == 244 && thumb.X == 20, "mode and switch endpoints");
-            Click((Button)buttons[0]);
+            Check(Math.Abs(track.X - 2 * step) < .01 && thumb.X == 20, "mode and switch endpoints");
+            ((RadioButton)buttons[0]).IsChecked = true;
             toggle.IsChecked = false;
             Pump(70);
             double middle = track.X;
-            Click((Button)buttons[1]);
-            Check(Math.Abs(track.X - middle) < 1, "no jump on retarget");
+            ((RadioButton)buttons[1]).IsChecked = true;
+            if (SystemParameters.ClientAreaAnimation)
+                Check(Math.Abs(track.X - middle) < 1, "no jump on retarget");
             Pump(340);
-            Check(track.X == 122 && thumb.X == 0, "repeated switching");
+            Check(Math.Abs(track.X - step) < .01 && thumb.X == 0, "repeated switching");
+            Check(splitFrames == 0, "focus and slider share the same position throughout motion");
             Click(page.Get<Button>("Options"));
             Pump(310);
             Check(card.Opacity == 1 && overlay.Visibility == Visibility.Visible, "dialog entered");
@@ -75,6 +91,24 @@ namespace RamOptimizer
             if (SystemParameters.ClientAreaAnimation)
                 Check(slideFrames > 1 && switchFrames > 1 && entryFrames > 1 && exitFrames > 1, "intermediate animation frames");
             Check(card.Opacity == 0 && overlay.Visibility == Visibility.Collapsed, "dialog exit");
+            Click(page.Get<Button>("Settings"));
+            Pump(320);
+            var language = page.Get<StackPanel>("DialogBody").Children.OfType<ContentControl>()
+                .Single(c => c.Content is UniformGrid);
+            var choices = (UniformGrid)language.Content;
+            var fill = (Border)language.Template.FindName("Selection", language);
+            var position = (TranslateTransform)fill.RenderTransform;
+            choices.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window),
+                Environment.TickCount, Key.End) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Pump(90);
+            if (SystemParameters.ClientAreaAnimation)
+                Check(position.X > 0 && position.X < 2 * fill.ActualWidth, "language selector slides on keyboard input");
+            Pump(260);
+            Check(((RadioButton)choices.Children[2]).IsChecked == true && choices.Children.OfType<RadioButton>()
+                .Count(c => c.IsChecked == true) == 1 && Math.Abs(position.X - 2 * fill.ActualWidth) < .01 &&
+                Math.Abs(track.X - step) < .01, "language changes independently from mode");
+            Click(page.Get<Button>("Dismiss"));
+            Pump(250);
             Click(page.Get<Button>("Settings"));
             Pump(60);
             Click(page.Get<Button>("Dismiss"));
@@ -103,6 +137,74 @@ namespace RamOptimizer
         {
             if (!button.IsEnabled) throw new Exception("Disabled button");
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        }
+
+        private static void VerifyPill(Button button)
+        {
+            foreach (string name in new [] { "fill", "layer" })
+            {
+                var border = (Border)button.Template.FindName(name, button);
+                Check(border.ActualHeight > 0 && border.CornerRadius == new CornerRadius(border.ActualHeight / 2.0),
+                    button.Name + " " + name + " ends in semicircles");
+            }
+        }
+
+        private static void LanguageTests(Dashboard page, Preferences settings)
+        {
+            var body = page.Get<StackPanel>("DialogBody");
+            var confirm = page.Get<Button>("Confirm");
+            var openSettings = page.Get<Button>("Settings");
+            var languagePicker = new Func<ContentControl>(() => body.Children.OfType<ContentControl>().Single(c => c.Content is UniformGrid));
+            var picker = new Func<int, RadioButton>(n =>
+                (RadioButton)((UniformGrid)languagePicker().Content).Children[n]);
+            var zh = CultureInfo.GetCultureInfo("zh-TW");
+            Check(new UiText("system", zh)["AppTitle"] == "内存助手" &&
+                new UiText("system", CultureInfo.GetCultureInfo("en-GB"))["AppTitle"] == "Memory Assistant" &&
+                new UiText("system", CultureInfo.GetCultureInfo("de-DE"))["AppTitle"] == "Memory Assistant" &&
+                new UiText("en-US", zh)["AppTitle"] == "Memory Assistant", "system display language, fallback and override");
+            Click(openSettings);
+            picker(2).IsChecked = true;
+            Click(page.Get<Button>("Dismiss"));
+            Check(settings.Language == "zh-CN", "cancel language change");
+            Click(openSettings);
+            picker(2).IsChecked = true;
+            Click(confirm);
+            Render(page, "english");
+            Check(page.Window.Title == "Memory Assistant" && openSettings.ToolTip.ToString() == "Settings" &&
+                page.Get<TextBlock>("GoText").Text == "Optimize now" && settings.Language == "en-US", "live English UI");
+            page.Draw(new Snapshot { Total = 16L << 30, Available = 3L << 30, Commit = 17L << 30, Limit = 24L << 30 });
+            Render(page, "high-en");
+            Check(page.Get<TextBlock>("Status").Text == "High" && page.Get<Border>("StatusChip").Child == page.Get<TextBlock>("Status")
+                && page.Get<Button>("Go").Content == page.Get<TextBlock>("GoText"), "text-only status and primary action");
+            Click(openSettings);
+            Render(page, "settings-en");
+            var host = languagePicker();
+            var selection = (Border)host.Template.FindName("Selection", host);
+            Check(host.Template == page.Get<ContentControl>("ModePicker").Template &&
+                picker(2).Style == ((RadioButton)page.Get<UniformGrid>("Modes").Children[2]).Style &&
+                selection.ActualHeight == 40 && selection.ActualWidth > 0 &&
+                Math.Abs(((TranslateTransform)selection.RenderTransform).X - 2 * selection.ActualWidth) < .01,
+                "mode and language share a 40 DIP selector positioned on English");
+            Check(page.Get<ScrollViewer>("Scroller").ScrollableHeight == 0, "English settings fit without scrolling");
+            VerifyPill(confirm);
+            Click(confirm);
+            var buttons = page.Get<UniformGrid>("Modes").Children;
+            ((RadioButton)buttons[2]).IsChecked = true;
+            Render(page, "deep-home-en");
+            Click(page.Get<Button>("Options"));
+            Render(page, "deep-en");
+            Check(body.Children.OfType<CheckBox>().Count() == 8 &&
+                body.Children.OfType<CheckBox>().All(b => b.Content.ToString().All(c => c < 128)), "English system options");
+            Click(page.Get<Button>("Dismiss"));
+            ((RadioButton)buttons[1]).IsChecked = true;
+            Click(page.Get<Button>("Options"));
+            Render(page, "game-en");
+            Click(page.Get<Button>("Dismiss"));
+            ((RadioButton)buttons[0]).IsChecked = true;
+            Click(openSettings);
+            picker(1).IsChecked = true;
+            Click(confirm);
+            Check(settings.Language == "zh-CN" && page.Window.Title == "内存助手", "switch back to Chinese");
         }
 
         private static void Render(Dashboard page, string name)
@@ -143,14 +245,24 @@ namespace RamOptimizer
                 Check(!p.Ready(400, 60, 85, true) && !p.Ready(450, 93, 85, true) &&
                     !p.Ready(500, 93, 85, true), "cooldown");
                 var dir = Path.GetFullPath("build/test-data");
-                var disk = new Preferences(dir) { Mode = 1, Excluded = "test.exe", Auto = true, Deep = ActionSet.Combine };
+                Directory.CreateDirectory(dir);
+                File.WriteAllLines(Path.Combine(dir, "preferences.txt"), new[] {"1", "85", "True", "True", "True", "32", "test.exe"});
+                var disk = new Preferences(dir);
+                Check(disk.Language == "system" && disk.Excluded == "test.exe", "upgrade from seven-line settings");
+                disk.Language = "en-US";
                 for (int i = 0; i < 32; i++) disk.Record("row" + i + "\nmessage");
                 Check(disk.Save(), "save");
                 var loaded = new Preferences(dir);
-                Check(loaded.Mode == 1 && loaded.Auto && loaded.Excluded == "test.exe" && loaded.Deep == ActionSet.Combine &&
+                Check(loaded.Language == "en-US" && loaded.Mode == 1 && loaded.Auto && loaded.Excluded == "test.exe" && loaded.Deep == ActionSet.Combine &&
                     loaded.Records.Count == 30 && loaded.Records[0] == "row31\nmessage", "settings and bounded history");
+                var report = new RunReport { Time = "12-01 12:00:00", Mode = 2, Requested = 7, Succeeded = 1 };
+                Check(RunReport.History(report.Serialize(), new UiText("en-US")).Contains("Failed or unsupported") &&
+                    RunReport.History(report.Serialize(), new UiText("zh-CN")).Contains("清除所有待机内存"), "localized partial results");
+                report.Error = 1223;
+                Check(RunReport.History(report.Serialize(), new UiText("en-US")).Contains("Optimization canceled") &&
+                    RunReport.History("原始记录", new UiText("en-US")) == "原始记录", "localized cancellation and legacy history");
                 new Application();
-                var prefs = new Preferences(null);
+                var prefs = new Preferences(null) { Language = "zh-CN" };
                 var ui = new Dashboard(prefs);
                 Check(ui.Window.ResizeMode == ResizeMode.CanMinimize && !ui.Window.AllowsTransparency &&
                     ui.Window.WindowStartupLocation == WindowStartupLocation.CenterScreen &&
@@ -159,19 +271,22 @@ namespace RamOptimizer
                 Render(ui, "live");
                 ui.Draw(new Snapshot { Total = 16L << 30, Available = 6L << 30, Commit = 12L << 30, Limit = 24L << 30 });
                 Render(ui, "overview");
+                VerifyPill(ui.Get<Button>("Go"));
+                LanguageTests(ui, prefs);
                 Click(ui.Get<Button>("Settings"));
                 Render(ui, "settings");
-                var slider = (Slider)ui.Get<StackPanel>("DialogBody").Children[1];
+                Check(ui.Get<ScrollViewer>("Scroller").ScrollableHeight == 0, "Chinese settings fit without scrolling");
+                var slider = ui.Get<StackPanel>("DialogBody").Children.OfType<Slider>().Single();
                 slider.Value = 90;
                 Click(ui.Get<Button>("Confirm"));
                 Check(prefs.Threshold == 90, "threshold change");
                 var modes = ui.Get<UniformGrid>("Modes");
-                Click((Button)modes.Children[1]);
+                ((RadioButton)modes.Children[1]).IsChecked = true;
                 Click(ui.Get<Button>("Go"));
                 Render(ui, "game");
                 Click(ui.Get<Button>("Dismiss"));
                 Check(prefs.Mode == 1 && prefs.Records.Count == 0, "game confirmation cancellation");
-                Click((Button)modes.Children[2]);
+                ((RadioButton)modes.Children[2]).IsChecked = true;
                 Click(ui.Get<Button>("Go"));
                 Render(ui, "deep");
                 var body = ui.Get<StackPanel>("DialogBody");
@@ -189,7 +304,7 @@ namespace RamOptimizer
                 Render(ui, "history");
                 Click(ui.Get<Button>("Confirm"));
                 Check(ui.Get<Grid>("Overlay").Visibility == Visibility.Collapsed, "history navigation");
-                Click((Button)modes.Children[0]);
+                ((RadioButton)modes.Children[0]).IsChecked = true;
                 Click(ui.Get<Button>("Options"));
                 ((CheckBox)body.Children[0]).IsChecked = false;
                 Click(ui.Get<Button>("Confirm"));
@@ -204,7 +319,8 @@ namespace RamOptimizer
                 poll.Start();
                 Dispatcher.PushFrame(frame);
                 poll.Stop();
-                Check(prefs.Records.Count == 2 && prefs.Records[0].Contains("已整理本程序") &&
+                Check(prefs.Records.Count == 2 && RunReport.History(prefs.Records[0], new UiText("zh-CN")).Contains("已优化内存助手") &&
+                    RunReport.History(prefs.Records[0], new UiText("en-US")).Contains("Memory Assistant was optimized") &&
                     ui.Get<Grid>("Overlay").Visibility == Visibility.Visible, "self-only optimization and result");
                 Render(ui, "result");
                 if (Array.IndexOf(args, "--window") >= 0)

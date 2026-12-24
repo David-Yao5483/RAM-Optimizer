@@ -1,0 +1,82 @@
+AppTitle|内存助手|Memory Assistant
+AlreadyRunning|内存助手已在运行。请选择任务栏上的应用图标以打开窗口。|Memory Assistant is already running. Select its icon on the taskbar to open it.
+SaveError|无法保存设置|Can’t save settings
+SaveHelp|请检查是否有权写入本地应用数据文件夹。关闭应用后，更改将丢失。|Check that you can write to your local app data folder. Your changes will be lost when you close the app.
+MinimizeLabel|最小化|Minimize
+CloseLabel|关闭|Close
+OK|确定|OK
+Done|完成|Done
+Save|保存|Save
+UsageLabel|内存使用率|Memory usage
+Reading|正在加载…|Loading…
+Normal|正常|Normal
+High|使用率较高|High
+Low|内存不足|Low memory
+Unavailable|无法读取|Unavailable
+InUseLabel|使用中|In use
+AvailableLabel|可用|Available
+TotalLabel|总计|Total
+ModeLabel|优化模式|Optimization mode
+ConfigureLabel|配置|Configure
+Mode0|智能|Smart
+Mode1|游戏|Gaming
+Mode2|深度|Deep
+ModeTitle|{0}模式|{0} mode
+Selected|已选择|Selected
+NotSelected|未选择|Not selected
+SmartHint|释放内存助手和已最小化应用的闲置内存。|Free up memory used by this app and minimized apps.
+SelfHint|仅释放内存助手的闲置内存。|Free up memory used by Memory Assistant only.
+GameHint|优化已最小化的应用，并清除低优先级待机内存。|Optimize minimized apps and clear low-priority standby memory.
+GameLocalHint|优化已最小化的应用，跳过前台应用和已排除的进程。|Optimize minimized apps. Skip foreground and excluded processes.
+DeepHint|优化系统内存。需要管理员权限，应用可能会短暂无响应。|System-wide changes require administrator access. Apps may stop responding briefly.
+AutoLabel|自动优化|Automatic optimization
+AutoHint|使用率达到 {0}% 并持续 15 秒后运行|Run after 15 seconds at {0}% or higher
+OptimizeLabel|立即优化|Optimize now
+Running|正在优化…|Optimizing…
+SettingsTitle|设置|Settings
+Language|显示语言|Display language
+SystemLanguage|跟随系统|System
+Threshold|自动优化阈值|Memory usage threshold
+ThresholdValue|自动优化阈值  {0}%|Memory usage threshold  {0}%
+ThresholdHelp|达到阈值 15 秒后运行智能优化。再次运行前需间隔 5 分钟，且使用率需先回落到 {0}% 或以下。|Smart mode runs after 15 seconds at this level or higher. It waits at least 5 minutes between runs. Usage must also drop to {0}% or less.
+Exclusions|排除的进程|Excluded processes
+ExclusionsHelp|用逗号分隔进程名，如 chrome.exe, Code.exe。仅适用于智能和游戏模式下的进程优化。|Separate names with commas, like chrome.exe, Code.exe. Applies to apps in Smart and Gaming modes only.
+Committed|已提交  {0} / {1} GB|Committed  {0} / {1} GB
+Compression|内存压缩由 Windows 管理。|Windows manages memory compression.
+SmartToggle|包括已最小化的应用|Include minimized apps
+SmartNote|仅优化当前会话中所有窗口都已最小化的应用。关闭此选项后，仅优化内存助手。|An app is included only if all its windows are minimized in your session. Turn this off to optimize Memory Assistant only.
+SmartAuto|自动优化也使用此设置，无需管理员权限。|Automatic optimization uses this setting. You don’t need administrator access.
+GameToggle|清除低优先级待机内存|Clear low-priority standby memory
+GameNote|游戏模式会优化已最小化的应用，并跳过前台应用和 Java 进程。你可以在“设置”中排除其他游戏进程。|Gaming mode optimizes minimized apps and skips foreground apps and Java processes. You can exclude other games in Settings.
+GameWarning|清除待机内存需要管理员权限。此操作会影响系统缓存，可能增加磁盘读取次数。|Clearing standby memory requires administrator access. It affects the system cache and may increase disk reads.
+DeepWarning|需要管理员权限。以下操作会影响所有应用，包括前台应用和已排除的进程。应用可能会短暂无响应。|You’ll need administrator access. These changes affect all apps, including excluded ones. Apps may pause briefly.
+Step0|减少所有进程的工作集|Trim all process working sets
+Step1|将已修改的页面写入磁盘|Write modified pages to disk
+Step2|清除所有待机内存|Clear all standby memory
+Step3|清除低优先级待机内存|Clear low-priority standby memory
+Step4|清除系统文件缓存|Clear the system file cache
+Step5|合并相同的内存页|Combine identical memory pages
+Step6|刷新注册表缓存|Flush the registry cache
+Step7|刷新本地磁盘缓存|Flush fixed drive caches
+HistoryTitle|优化历史记录|Optimization history
+HistoryEmpty|暂无优化记录|No optimizations yet
+HistoryNote|此处显示最近 30 次优化的时间、操作和可用内存变化。|You’ll see the time, actions, and change in available memory for your last 30 optimizations here.
+ClearHistory|清除历史记录|Clear history
+ClearTitle|清除优化历史记录？|Clear optimization history?
+Clear|清除|Clear
+ClearNote|这将删除此设备上的所有优化记录。此操作无法撤销。|This will delete all optimization records on this device. You can’t undo this action.
+ResultTitle|优化结果|Optimization results
+Canceled|已取消优化|Optimization canceled
+Failure|无法完成优化|Couldn’t finish optimizing
+CanceledHelp|未授予管理员权限。未对内存进行任何更改。|Administrator access wasn’t granted. No changes were made.
+FailureHelp|请重试。如果问题仍然存在，请检查应用权限。错误代码 {0}。|Try again. If the problem continues, check your app permissions. Error code {0}.
+DoneSelf|已优化内存助手。|Memory Assistant was optimized.
+FailedSelf|无法优化内存助手。|Couldn’t optimize Memory Assistant.
+BackgroundCount|已优化 {0} 个最小化的应用。|Minimized apps optimized  {0}
+FailedCount|无法优化 {0} 个应用。|Apps that couldn’t be optimized  {0}
+StepDone|已完成以下操作|Completed
+StepFailed|以下操作失败或不受支持|Failed or unsupported
+Change|可用内存变化  {0}|Change in available memory  {0}
+AvailableChange|可用内存  {0}|Available memory  {0}
+Duration|用时 {0} 秒。其他应用也会影响可用内存。|This took {0} seconds. Other apps can also affect available memory.
+HistoryHeading|{0} · {1}|{0} · {1}

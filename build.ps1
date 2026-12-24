@@ -46,10 +46,11 @@ try {
     } finally { $writer.Dispose() }
 
     $common = @('/nologo','/platform:x64','/codepage:65001','/optimize+','/warnaserror+',
-        '/resource:src\Main.xaml,Main.xaml','/win32manifest:src\app.manifest','/win32icon:build\app.ico',
+        '/resource:src\Main.xaml,Main.xaml','/resource:src\Strings.txt,Strings.txt',
+        '/win32manifest:src\app.manifest','/win32icon:build\app.ico','/r:System.Runtime.Serialization.dll',
         "/r:$framework\WPF\WindowsBase.dll","/r:$framework\WPF\PresentationCore.dll",
         "/r:$framework\WPF\PresentationFramework.dll","/r:$framework\System.Xaml.dll",
-        'src\App.cs','src\Memory.cs','src\Preferences.cs')
+        'src\App.cs','src\Memory.cs','src\Preferences.cs','src\UiText.cs')
     & $compiler /target:winexe /out:build\RAMOptimizer.exe @common
     if ($LASTEXITCODE) { throw 'Build failed' }
     if ($Test) {
