@@ -6,6 +6,11 @@
 *.exe
 *.pdb
 
+# Local research, third-party samples and promotional assets
+/docs/
+/quarantine/
+/promo/
+
 # Local IDE state
 .vs/
 *.user
