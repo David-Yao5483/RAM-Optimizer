@@ -45,6 +45,10 @@ namespace RamOptimizer
             private readonly StringBuilder path = new StringBuilder(512);
             private static readonly string WindowsRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + "\\";
             private readonly int self = GetCurrentProcessId();
+            private readonly Func<IntPtr> foregroundWindow;
+
+            internal SmartSession() : this(GetForegroundWindow) { }
+            private SmartSession(Func<IntPtr> foreground) { foregroundWindow = foreground; }
 
             [Flags] private enum Windows { None = 0, Hidden = 1, Minimized = 2, Visible = 4 }
             private struct Reading
@@ -64,7 +68,7 @@ namespace RamOptimizer
                 internal Windows State;
                 internal Candidate Root;
                 internal Reading First, Latest;
-                internal long After;
+                internal long? After;
                 internal double Score;
             }
 
@@ -99,7 +103,19 @@ namespace RamOptimizer
                 return all;
             }
 
-            private static bool ReadWindows(Dictionary<int, Candidate> all)
+            private bool ReadWindows(Dictionary<int, Candidate> all)
+            {
+                // A focus handoff can temporarily leave Windows without a foreground
+                // HWND. Rebuild the whole snapshot on the worker, never reuse an old PID.
+                for (int attempt = 0; attempt < 4; attempt++)
+                {
+                    if (attempt != 0) Thread.Sleep(20 << (attempt - 1));
+                    if (TryReadWindows(all)) return true;
+                }
+                return false;
+            }
+
+            private bool TryReadWindows(Dictionary<int, Candidate> all)
             {
                 foreach (var p in all.Values) p.State = Windows.None;
                 bool ok = EnumWindows(delegate(IntPtr hwnd, IntPtr arg) {
@@ -113,7 +129,8 @@ namespace RamOptimizer
                     return true;
                 }, IntPtr.Zero);
                 int foreground;
-                if (!ok || GetWindowThreadProcessId(GetForegroundWindow(), out foreground) == 0) return false;
+                if (!ok || GetWindowThreadProcessId(foregroundWindow(), out foreground) == 0 || foreground == 0)
+                    return false;
                 Candidate active;
                 if (all.TryGetValue(foreground, out active)) active.State |= Windows.Visible;
                 return true;
@@ -189,6 +206,11 @@ namespace RamOptimizer
                 return usage < 60 ? limit / 3 : usage < 75 ? limit / 2 : usage < 85 ? limit : limit * 2;
             }
 
+            private static double MinimumIdleSeconds(SmartOptions options)
+            {
+                return (options.Protect ? 45 : 10) / (options.Level + 1.0);
+            }
+
             internal static double Score(SmartOptions options, double sizeMB, double cpu, double ioMB,
                 double idleSeconds, double benefit)
             {
@@ -196,7 +218,7 @@ namespace RamOptimizer
                 double cpuLimit = (options.Protect ? .025 : .055) * (level + 1);
                 double ioLimit = (options.Protect ? .05 : .25) * (level + 1);
                 if (sizeMB < (level == 0 ? 48 : level == 1 ? 24 : 12) || cpu >= cpuLimit ||
-                    ioMB >= ioLimit || idleSeconds < (options.Protect ? 45 : 10) / (level + 1.0)) return -1;
+                    ioMB >= ioLimit || idleSeconds < MinimumIdleSeconds(options)) return -1;
                 return 30 * Math.Min(1, sizeMB / 512) + 20 * (1 - cpu / cpuLimit) +
                     20 * Math.Min(1, idleSeconds / 180) + 15 * (1 - ioMB / ioLimit) + 15 * benefit;
             }
@@ -239,13 +261,14 @@ namespace RamOptimizer
                 try
                 {
                     // Recheck both identities, activity, ancestry and foreground state at the point of use.
-                    if (!OwnedAndSafe(h, user) || !Rank(p, options, h) ||
-                        (p != p.Root && !Rank(p.Root, options, true)) || !ReadWindows(all) ||
-                        RootOf(p, all, options, excluded) != p.Root) return false;
+                    if (!OwnedAndSafe(h, user)) return false;
+                    if (!ReadWindows(all)) { report.ScanFailed = true; return false; }
+                    if (RootOf(p, all, options, excluded) != p.Root || !Rank(p, options, h) ||
+                        (p != p.Root && !Rank(p.Root, options, true))) return false;
                     if (!EmptyWorkingSet(h)) { report.Failed++; return false; }
                     report.Background++;
                     Reading after;
-                    p.After = Measure(h, out after) ? after.Working : p.Latest.Working;
+                    p.After = Measure(h, out after) ? after.Working : (long?)null;
                     history[p.Id] = new Outcome { Birth = p.First.Birth, Until = clock.Elapsed.TotalSeconds + 300, Benefit = .5 };
                     return true;
                 }
@@ -262,6 +285,7 @@ namespace RamOptimizer
                 Thread.Sleep(1500);
                 foreach (var p in done)
                 {
+                    if (!p.After.HasValue) continue;
                     IntPtr h = OpenProcess(0x1000, false, p.Id);
                     if (h == IntPtr.Zero) continue;
                     try
@@ -269,7 +293,7 @@ namespace RamOptimizer
                         Reading later;
                         if (!Measure(h, out later) || later.Birth != p.First.Birth) continue;
                         var result = history[p.Id];
-                        result.Benefit = Retained(p.Latest.Working, p.After, later.Working);
+                        result.Benefit = Retained(p.Latest.Working, p.After.Value, later.Working);
                         if (result.Benefit < .5)
                         {
                             result.Until += 600;
@@ -325,7 +349,11 @@ namespace RamOptimizer
                     var done = new List<Candidate>();
                     foreach (var p in ranked)
                     {
-                        if (!Trim(p, options, all, excluded, sid, report)) continue;
+                        if (!Trim(p, options, all, excluded, sid, report))
+                        {
+                            if (report.ScanFailed) break;
+                            continue;
+                        }
                         done.Add(p);
                         if (done.Count >= limit) break;
                         if (done.Count % 3 != 0) continue;
