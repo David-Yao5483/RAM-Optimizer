@@ -21,9 +21,9 @@ using Shape = System.Windows.Shapes.Path;
 
 [assembly: AssemblyTitle("内存助手")]
 [assembly: AssemblyProduct("RAM Optimizer")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1")]
 
 namespace RamOptimizer
 {
