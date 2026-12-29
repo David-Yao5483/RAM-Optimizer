@@ -161,6 +161,7 @@
    </Setter>
   </Style>
   <Style TargetType="CheckBox">
+   <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".5"/></Trigger></Style.Triggers>
    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Foreground" Value="{StaticResource OnSurface}"/>
@@ -329,7 +330,11 @@
        <ScrollViewer x:Name="Scroller" Grid.Row="1" MaxHeight="464" VerticalScrollBarVisibility="Auto" Margin="0,12,0,16">
         <StackPanel x:Name="DialogBody"/>
        </ScrollViewer>
-       <Button x:Name="Confirm" Grid.Row="2" Height="40" Padding="12,0" MinWidth="64" Foreground="{StaticResource Primary}" FontWeight="Medium" HorizontalAlignment="Right"/>
+       <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="Cancel" Visibility="Collapsed" Content="{DynamicResource CancelLabel}" Height="40" Padding="16,0" Margin="0,0,8,0"/>
+        <Button x:Name="NotNow" Visibility="Collapsed" Content="{DynamicResource TrayDecline}" Height="40" Padding="12,0" Margin="0,0,8,0"/>
+        <Button x:Name="Confirm" Height="40" Padding="12,0" MinWidth="64" Foreground="{StaticResource Primary}" FontWeight="Medium" HorizontalAlignment="Right"/>
+       </StackPanel>
       </Grid>
      </Border>
     </Grid>

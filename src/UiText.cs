@@ -78,6 +78,9 @@ namespace RamOptimizer
         [DataMember] internal int Requested, Succeeded;
         [DataMember] internal bool Self;
         [DataMember] internal int Background = -1, Failed;
+        [DataMember] internal bool SmartRun, ScanFailed;
+        [DataMember] internal int Skipped, Rebounded, Level;
+        [DataMember] internal double Seconds;
 
         internal string Title(UiText ui)
         {
@@ -91,8 +94,17 @@ namespace RamOptimizer
             if (Mode != 2)
             {
                 lines.Add(ui[Self ? "DoneSelf" : "FailedSelf"]);
-                if (Background >= 0) lines.Add(ui.Format("BackgroundCount", Background));
-                if (Failed > 0) lines.Add(ui.Format("FailedCount", Failed));
+                if (SmartRun)
+                {
+                    if (Background >= 0) lines.Add(ui.Format("SmartCount", Background, Skipped, Failed));
+                    if (ScanFailed) lines.Add(ui["ScanFailed"]);
+                    if (Rebounded > 0) lines.Add(ui.Format("Rebounded", Rebounded));
+                }
+                else
+                {
+                    if (Background >= 0) lines.Add(ui.Format("BackgroundCount", Background));
+                    if (Failed > 0) lines.Add(ui.Format("FailedCount", Failed));
+                }
             }
             foreach (bool success in new[] { true, false })
             {
@@ -127,7 +139,10 @@ namespace RamOptimizer
                     if (data == null || data.Mode < 0 || data.Mode > 3 || String.IsNullOrEmpty(data.Time)) return entry;
                     string mode = data.Mode == 3 ? ui["AutoLabel"] : ui.Format("ModeTitle", ui["Mode" + data.Mode]);
                     string info = data.Error.HasValue ? data.Title(ui) : ui.Format("Change", Snapshot.Delta(data.After - data.Before)) + "\n" + data.Amounts;
-                    return ui.Format("HistoryHeading", data.Time, mode) + "\n" + info + "\n" + data.Details(ui);
+                    if (data.SmartRun && data.Level >= 0 && data.Level <= 2)
+                        mode += " · " + ui["Level" + data.Level];
+                    return ui.Format("HistoryHeading", data.Time, mode) + "\n" + info + "\n" + data.Details(ui)
+                        + (data.Seconds > 0 ? "\n" + ui.Format("Elapsed", data.Seconds.ToString("0.0")) : "");
                 }
             }
             catch (SerializationException) { return entry; }

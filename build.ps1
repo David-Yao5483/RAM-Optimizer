@@ -50,7 +50,7 @@ try {
         '/win32manifest:src\app.manifest','/win32icon:build\app.ico','/r:System.Runtime.Serialization.dll',
         "/r:$framework\WPF\WindowsBase.dll","/r:$framework\WPF\PresentationCore.dll",
         "/r:$framework\WPF\PresentationFramework.dll","/r:$framework\System.Xaml.dll",
-        'src\App.cs','src\InputCue.cs','src\Memory.cs','src\Preferences.cs','src\UiText.cs')
+        'src\App.cs','src\TrayIcon.cs','src\InputCue.cs','src\Memory.cs','src\Smart.cs','src\Preferences.cs','src\UiText.cs')
     & $compiler /target:winexe /out:build\RAMOptimizer.exe @common
     if ($LASTEXITCODE) { throw 'Build failed' }
     if ($Test) {
@@ -63,6 +63,8 @@ try {
         Get-Item -LiteralPath .\build\RAMOptimizer.exe | Select-Object FullName,Length
     } else {
         Copy-Item -LiteralPath .\build\RAMOptimizer.exe -Destination .\dist\RAMOptimizer.exe
+        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath .\dist\RAMOptimizer.exe).Hash.ToLowerInvariant()
+        Set-Content -LiteralPath .\dist\SHA256SUMS.txt -Value "$digest  RAMOptimizer.exe" -Encoding ASCII
         Get-Item -LiteralPath .\dist\RAMOptimizer.exe | Select-Object FullName,Length
     }
 } finally { Pop-Location }

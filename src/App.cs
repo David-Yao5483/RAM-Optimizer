@@ -21,9 +21,9 @@ using Shape = System.Windows.Shapes.Path;
 
 [assembly: AssemblyTitle("内存助手")]
 [assembly: AssemblyProduct("RAM Optimizer")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 namespace RamOptimizer
 {
@@ -37,19 +37,32 @@ namespace RamOptimizer
                 return args.Length == 2 && args[0] == "--system" && int.TryParse(args[1], out mask)
                     ? Memory.Worker((ActionSet)mask) : 1;
             bool first;
+            bool newSignal;
             using (var instance = new System.Threading.Mutex(true, @"Local\RAMOptimizer.Main.1", out first))
+            using (var reopen = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
+                @"Local\RAMOptimizer.Reopen.1", out newSignal))
             {
+                if (!first && !newSignal)
+                {
+                    reopen.Set();
+                    return 0;
+                }
                 var prefs = new Preferences(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RAMOptimizer"));
                 if (!first)
                 {
+                    // Older versions hold the mutex but do not listen for reopen requests.
                     var ui = new UiText(prefs.Language);
                     MessageBox.Show(ui["AlreadyRunning"], ui["AppTitle"]);
                     return 0;
                 }
                 var app = new Application();
                 var main = new Dashboard(prefs);
+                app.SessionEnding += (s, e) => main.EndSession();
+                var listener = System.Threading.ThreadPool.RegisterWaitForSingleObject(reopen, (s, timedOut) =>
+                    app.Dispatcher.BeginInvoke(new Action(main.Restore)), null, -1, false);
                 main.Start();
-                return app.Run(main.Window);
+                try { return app.Run(main.Window); }
+                finally { listener.Unregister(null); }
             }
         }
     }
@@ -62,6 +75,7 @@ namespace RamOptimizer
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private readonly DispatcherTimer saveDelay = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
         private readonly Stopwatch clock = Stopwatch.StartNew();
+        private readonly Memory.SmartSession smart = new Memory.SmartSession();
         private readonly Pressure pressure = new Pressure();
         private UiText ui;
         private readonly string[] icons = {
@@ -76,11 +90,17 @@ namespace RamOptimizer
         private Run usedText, availableText, totalText;
         private TextBlock percentText, statusText;
         private bool running, editing, leaving;
+        private bool exiting, closePending;
+        private TrayIcon tray;
+        internal bool InTray { get { return tray != null; } }
         private IInputElement previousFocus;
         private Action confirm;
         private Brush Primary { get { return (Brush)Window.Resources["Primary"]; } }
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int length);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FlashInfo { public int Size; public IntPtr Handle; public uint Flags, Count, Timeout; }
+        [DllImport("user32.dll")] private static extern bool FlashWindowEx(ref FlashInfo info);
         private static Brush Paint(string color)
         {
             var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
@@ -123,17 +143,31 @@ namespace RamOptimizer
                 if (e.LeftButton == MouseButtonState.Pressed) Window.DragMove();
             };
             Btn("Minimize").Click += (s, e) => SystemCommands.MinimizeWindow(Window);
-            Btn("Quit").Click += (s, e) => Window.Close();
-            Window.Closing += (s, e) => { e.Cancel = running; };
+            Btn("Quit").Click += (s, e) => RequestClose();
+            Window.Closing += (s, e) => {
+                if (exiting) return;
+                if (running) { e.Cancel = true; return; }
+                if (!prefs.CloseToTray) return;
+                // WPF disallows hiding the window until the Closing event has returned.
+                e.Cancel = true;
+                if (closePending) return;
+                closePending = true;
+                Window.Dispatcher.BeginInvoke(new Action(() => {
+                    closePending = false;
+                    if (!exiting && !InTray) RequestClose();
+                }));
+            };
             saveDelay.Tick += (s, e) => {
                 saveDelay.Stop();
                 if (!prefs.Save() && !editing && !running)
                 {
+                    if (InTray) Restore();
                     Show(ui["SaveError"], ui["OK"], null);
                     Note(ui["SaveHelp"]);
                 }
             };
             Window.Closed += (s, e) => {
+                EndSession();
                 timer.Stop();
                 if (saveDelay.IsEnabled) { saveDelay.Stop(); prefs.Save(); }
             };
@@ -141,6 +175,8 @@ namespace RamOptimizer
             Btn("Options").Click += (s, e) => Configure(false);
             Btn("History").Click += (s, e) => History();
             Btn("Settings").Click += (s, e) => Settings();
+            Btn("Cancel").Click += (s, e) => Hide();
+            Btn("NotNow").Click += (s, e) => Hide(MinimizeToTray);
             Btn("Dismiss").Click += (s, e) => Hide();
             Btn("Confirm").Click += (s, e) => Hide(confirm);
             Window.PreviewKeyDown += (s, e) => {
@@ -166,6 +202,72 @@ namespace RamOptimizer
             timer.Tick += (s, e) => Tick();
         }
         internal void Start() { Tick(); timer.Start(); }
+
+        private void RequestClose()
+        {
+            if (running || leaving || exiting || InTray) return;
+            if (!prefs.CloseToTray) { Window.Close(); return; }
+            if (editing) { Hide(); return; }
+            if (prefs.Auto) { MinimizeToTray(); return; }
+            if (Window.WindowState == WindowState.Minimized) SystemCommands.RestoreWindow(Window);
+            Show(ui["TrayQuestion"], ui["TrayEnable"], () => {
+                prefs.Auto = true;
+                Get<CheckBox>("Auto").IsChecked = true;
+                Save();
+                MinimizeToTray();
+            });
+            Btn("NotNow").Visibility = Btn("Cancel").Visibility = Visibility.Visible;
+            Note(ui.Format("TrayPrompt", prefs.Threshold));
+        }
+
+        private void MinimizeToTray()
+        {
+            if (exiting || InTray) return;
+            var icon = new TrayIcon(Window, ui, Restore, Exit);
+            if (!icon.Show())
+            {
+                icon.Dispose();
+                Show(ui["TrayError"], ui["OK"], null);
+                Note(ui["TrayRecovery"]);
+                return;
+            }
+            tray = icon;
+            Cues.Clear();
+            Window.Hide();
+            if (!prefs.Auto)
+            {
+                timer.Stop();
+                pressure.Ready(Now, 0, prefs.Threshold, false);
+            }
+        }
+
+        internal void Restore()
+        {
+            if (exiting) return;
+            if (InTray)
+            {
+                tray.Dispose();
+                tray = null;
+                Window.Show();
+                timer.Start();
+                Tick();
+            }
+            if (Window.WindowState == WindowState.Minimized) SystemCommands.RestoreWindow(Window);
+            Window.Activate();
+            if (editing) Btn("Dismiss").Focus();
+        }
+
+        internal void EndSession()
+        {
+            exiting = true;
+            if (InTray) { tray.Dispose(); tray = null; }
+        }
+
+        internal void Exit()
+        {
+            EndSession();
+            Window.Close();
+        }
 
         private void SelectMode(int index)
         {
@@ -335,7 +437,7 @@ namespace RamOptimizer
                 AutomationProperties.SetName(mode, ui.Format("ModeTitle", ui["Mode" + i]));
                 AutomationProperties.SetItemStatus(mode, ui[prefs.Mode == i ? "Selected" : "NotSelected"]);
             }
-            Label("Hint").Text = ui[prefs.Mode == 0 ? (prefs.Background ? "SmartHint" : "SelfHint") :
+            Label("Hint").Text = ui[prefs.Mode == 0 ? (prefs.Smart.IncludesApps ? "SmartHint" : "SelfHint") :
                 prefs.Mode == 1 ? (prefs.GameLow ? "GameHint" : "GameLocalHint") : "DeepHint"];
             Label("AutoHint").Text = ui.Format("AutoHint", prefs.Threshold);
         }
@@ -431,13 +533,26 @@ namespace RamOptimizer
             if (running) return;
             try
             {
+                smart.Observe();
                 current = Memory.Sample();
-                if (Window.WindowState != WindowState.Minimized) Draw(current);
+                if (!InTray && Window.WindowState != WindowState.Minimized) Draw(current);
                 if (!editing && !Btn("Go").IsEnabled) Btn("Go").IsEnabled = true;
             }
             catch (Win32Exception) { Label("Status").Text = ui["Unavailable"]; Btn("Go").IsEnabled = false; return; }
-            if (pressure.Ready(Now, current.Percent, prefs.Threshold, prefs.Auto && !editing))
-                Run(true, ActionSet.None);
+            CheckPressure(Now, current.Percent);
+        }
+        internal void CheckPressure(long now, double usage)
+        {
+            if (!pressure.Ready(now, usage, prefs.Threshold, prefs.Auto && !editing && !running)) return;
+            pressure.Reset(now);
+            Configure(true, true);
+            if (InTray) tray.Notify(ui.Format("TrayAlert", prefs.Threshold));
+            else if (Window.IsVisible && !Window.IsActive)
+            {
+                var flash = new FlashInfo { Size = Marshal.SizeOf(typeof(FlashInfo)),
+                    Handle = new WindowInteropHelper(Window).Handle, Flags = 2, Count = 3 };
+                FlashWindowEx(ref flash);
+            }
         }
         private void Show(string title, string label, Action callback)
         {
@@ -452,6 +567,7 @@ namespace RamOptimizer
             overlay.IsHitTestVisible = true;
             Label("DialogTitle").Text = title;
             Btn("Confirm").Content = label;
+            Btn("NotNow").Visibility = Btn("Cancel").Visibility = Visibility.Collapsed;
             Btn("Confirm").IsEnabled = true;
             Body.Children.Clear();
             Get<ScrollViewer>("Scroller").ScrollToTop();
@@ -619,6 +735,9 @@ namespace RamOptimizer
             string language = prefs.Language;
             SetupSegments(picker, Array.IndexOf(UiText.Choices, language), index => language = UiText.Choices[index]);
             Body.Children.Add(picker);
+            var closeToTray = Toggle(ui["CloseToTray"], prefs.CloseToTray);
+            closeToTray.ToolTip = ui["TrayHelp"];
+            AutomationProperties.SetHelpText(closeToTray, ui["TrayHelp"]);
             var title = Note(ui.Format("ThresholdValue", prefs.Threshold), true);
             var slider = new ThresholdSlider(this) { Minimum = 60, Maximum = 95, TickFrequency = 5, IsSnapToTickEnabled = true,
                 SmallChange = 5, LargeChange = 5, Value = prefs.Threshold, Margin = new Thickness(0, 0, 0, 4) };
@@ -638,6 +757,7 @@ namespace RamOptimizer
             Note(ui["Compression"]);
             confirm = () => {
                 prefs.Excluded = list.Text.Trim();
+                prefs.CloseToTray = closeToTray.IsChecked == true;
                 prefs.Threshold = (int)slider.Value;
                 if (prefs.Language != language)
                 {
@@ -651,15 +771,57 @@ namespace RamOptimizer
                 Save();
             };
         }
-        private void Configure(bool execute)
+        private void Configure(bool execute, bool automatic = false)
         {
-            Show(ui.Format("ModeTitle", ui["Mode" + prefs.Mode]), ui[execute ? "OptimizeLabel" : "Save"], null);
-            if (prefs.Mode == 0)
+            int mode = automatic ? 0 : prefs.Mode;
+            Show(ui.Format("ModeTitle", ui["Mode" + mode]), ui[execute ? "OptimizeLabel" : "Save"], null);
+            Btn("Cancel").Visibility = Visibility.Visible;
+            if (mode == 0)
             {
-                var bg = Toggle(ui["SmartToggle"], prefs.Background);
-                Note(ui["SmartNote"]);
-                Note(ui["SmartAuto"]);
-                confirm = () => { prefs.Background = bg.IsChecked == true; Refresh(); Save(); };
+                var options = prefs.Smart;
+                int level = options.Level;
+                Note(ui["Strength"], true);
+                var group = new UniformGrid { Columns = 3 };
+                for (int i = 0; i < 3; i++)
+                    group.Children.Add(new RadioButton { Content = ui["Level" + i], ToolTip = ui["LevelHelp" + i] });
+                var picker = new ContentControl { Content = group, Margin = new Thickness(0, 0, 0, 6) };
+                AutomationProperties.SetName(picker, ui["Strength"]);
+                SetupSegments(picker, level, value => level = value);
+                Body.Children.Add(picker);
+                var minimized = Toggle(ui["SmartToggle"], options.Minimized);
+                var idle = Toggle(ui["SmartIdle"], options.Idle);
+                var children = Toggle(ui["SmartChildren"], options.Children);
+                var adaptive = Toggle(ui["SmartAdaptive"], options.Adaptive);
+                var protect = Toggle(ui["SmartProtect"], options.Protect);
+                var feedback = Toggle(ui["SmartFeedback"], options.Feedback);
+                children.ToolTip = ui["ChildHelp"];
+                protect.ToolTip = ui["ProtectHelp"];
+                feedback.ToolTip = ui["FeedbackHelp"];
+                adaptive.ToolTip = ui["AdaptiveHelp"];
+                var note = Note("");
+                Action refresh = () => {
+                    bool any = minimized.IsChecked == true || idle.IsChecked == true;
+                    children.IsEnabled = adaptive.IsEnabled = protect.IsEnabled = feedback.IsEnabled = picker.IsEnabled = any;
+                    picker.Opacity = any ? 1 : .5;
+                    note.Text = !any ? (automatic ? ui.Format("SmartAutoSelf", prefs.Threshold) : ui["SelfHint"]) :
+                        automatic ? ui.Format("SmartAuto", prefs.Threshold) :
+                        ui[execute ? "SmartReview" : "SmartNote"];
+                };
+                foreach (var box in new[] { minimized, idle })
+                {
+                    box.Checked += (s, e) => refresh();
+                    box.Unchecked += (s, e) => refresh();
+                }
+                refresh();
+                confirm = () => {
+                    prefs.Smart = new SmartOptions { Level = level, Minimized = minimized.IsChecked == true,
+                        Idle = idle.IsChecked == true, Children = children.IsChecked == true,
+                        Adaptive = adaptive.IsChecked == true, Protect = protect.IsChecked == true,
+                        Feedback = feedback.IsChecked == true };
+                    Refresh();
+                    Save();
+                    if (execute) Run(automatic, ActionSet.None);
+                };
                 return;
             }
             if (prefs.Mode == 1)
@@ -718,8 +880,7 @@ namespace RamOptimizer
         private void Request()
         {
             if (running || editing) return;
-            if (prefs.Mode == 2 || (prefs.Mode == 1 && prefs.GameLow)) Configure(true);
-            else Run(false, ActionSet.None);
+            Configure(true);
         }
 
         private async void Run(bool automatic, ActionSet actions)
@@ -737,7 +898,8 @@ namespace RamOptimizer
                 report.Before = Memory.Sample().Available;
                 await Task.Run(() => {
                     if (actions != ActionSet.None) report.Succeeded = Memory.SystemActions(actions);
-                    if (mode != 2) Memory.Local(mode == 1 || prefs.Background, prefs.Excluded, report);
+                    if (mode == 0) smart.Run(prefs.Smart, prefs.Excluded, report);
+                    else if (mode == 1) Memory.Local(true, prefs.Excluded, report);
                 });
                 await Task.Delay(650);
                 Draw(Memory.Sample());
@@ -754,25 +916,28 @@ namespace RamOptimizer
                 Btn("Quit").IsEnabled = Btn("History").IsEnabled = Btn("Settings").IsEnabled = true;
             }
             report.Time = DateTime.Now.ToString("MM-dd HH:mm:ss");
+            report.Seconds = elapsed.Elapsed.TotalSeconds;
             prefs.Record(report.Serialize());
             Save();
-            if (!automatic)
+            ShowResult(report);
+        }
+
+        private void ShowResult(RunReport report)
+        {
+            Show(report.Title(ui), ui["Done"], null);
+            if (!report.Error.HasValue)
             {
-                Show(report.Title(ui), ui["Done"], null);
-                if (!report.Error.HasValue)
-                {
-                    var card = new StackPanel();
-                    card.Children.Add(new TextBlock { Text = Snapshot.Delta(report.After - report.Before),
-                        FontSize = 30, FontWeight = FontWeights.SemiBold, Foreground = Primary, HorizontalAlignment = HorizontalAlignment.Center });
-                    card.Children.Add(new TextBlock { Text = ui.Format("AvailableChange", report.Amounts), FontSize = 13, Margin = new Thickness(0, 4, 0, 0),
-                        Foreground = Paint("#355E54"), HorizontalAlignment = HorizontalAlignment.Center });
-                    Body.Children.Add(new Border { Child = card, Background = Paint("#D9F3E8"), CornerRadius = new CornerRadius(20),
-                        Padding = new Thickness(12, 16, 12, 16), Margin = new Thickness(0, 0, 0, 12) });
-                    Note(report.Details(ui), true);
-                    Note(ui.Format("Duration", elapsed.Elapsed.TotalSeconds.ToString("0.0")));
-                }
-                else Note(report.Details(ui));
+                var card = new StackPanel();
+                card.Children.Add(new TextBlock { Text = Snapshot.Delta(report.After - report.Before),
+                    FontSize = 30, FontWeight = FontWeights.SemiBold, Foreground = Primary, HorizontalAlignment = HorizontalAlignment.Center });
+                card.Children.Add(new TextBlock { Text = ui.Format("AvailableChange", report.Amounts), FontSize = 13, Margin = new Thickness(0, 4, 0, 0),
+                    Foreground = Paint("#355E54"), HorizontalAlignment = HorizontalAlignment.Center });
+                Body.Children.Add(new Border { Child = card, Background = Paint("#D9F3E8"), CornerRadius = new CornerRadius(20),
+                    Padding = new Thickness(12, 16, 12, 16), Margin = new Thickness(0, 0, 0, 12) });
+                Note(report.Details(ui), true);
+                Note(ui.Format("Duration", report.Seconds.ToString("0.0")));
             }
+            else Note(report.Details(ui));
         }
     }
 }

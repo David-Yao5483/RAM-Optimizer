@@ -54,7 +54,7 @@ namespace RamOptimizer
         }
     }
 
-    internal static class Memory
+    internal static partial class Memory
     {
         [StructLayout(LayoutKind.Sequential)]
         private struct Perf
@@ -147,7 +147,7 @@ namespace RamOptimizer
             return complete && minimized && foreground != id;
         }
 
-        private static bool Eligible(IntPtr handle, int id, SecurityIdentifier user)
+        private static bool OwnedAndSafe(IntPtr handle, SecurityIdentifier user)
         {
             bool critical;
             IntPtr token;
@@ -155,12 +155,12 @@ namespace RamOptimizer
             try
             {
                 using (var owner = new WindowsIdentity(token))
-                    return user.Equals(owner.User) && MinimizedOnly(id);
+                    return user.Equals(owner.User);
             }
             finally { CloseHandle(token); }
         }
 
-        internal static string ImageName(IntPtr handle, StringBuilder path)
+        private static string ImagePath(IntPtr handle, StringBuilder path)
         {
             int size = path.Capacity;
             if (!QueryFullProcessImageName(handle, 0, path, ref size))
@@ -170,7 +170,12 @@ namespace RamOptimizer
                 size = path.EnsureCapacity(32768);
                 if (!QueryFullProcessImageName(handle, 0, path, ref size)) return null;
             }
-            return Path.GetFileNameWithoutExtension(path.ToString());
+            return path.ToString();
+        }
+
+        internal static string ImageName(IntPtr handle, StringBuilder path)
+        {
+            return Path.GetFileNameWithoutExtension(ImagePath(handle, path));
         }
 
         public static void Local(bool background, string excluded, RunReport report)
@@ -189,7 +194,7 @@ namespace RamOptimizer
                         try
                         {
                             if (!AllowedName(ImageName(handle, path), excluded) ||
-                                !Eligible(handle, id, sid)) continue;
+                                !OwnedAndSafe(handle, sid) || !MinimizedOnly(id)) continue;
                             if (EmptyWorkingSet(handle)) count++; else failed++;
                         }
                         catch (InvalidOperationException) { }

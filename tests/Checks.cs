@@ -14,6 +14,47 @@ using System.Linq;
 
 namespace RamOptimizer
 {
+    internal static partial class Memory
+    {
+        internal sealed partial class SmartSession
+        {
+            internal static bool TestFamilies()
+            {
+                var root = new Candidate { Id = 11, Name = "demo", State = Windows.Minimized };
+                var child = new Candidate { Id = 12, Parent = 11, Name = "renderer" };
+                var all = new System.Collections.Generic.Dictionary<int, Candidate> { { 11, root }, { 12, child } };
+                var options = new SmartOptions();
+                if (RootOf(child, all, options, "") != root || RootOf(child, all, options, "demo.exe") != null ||
+                    RootOf(child, all, options, "renderer") != null) return false;
+                root.State |= Windows.Visible;
+                if (RootOf(child, all, options, "") != null) return false;
+                root.State = Windows.Hidden;
+                if (RootOf(child, all, options, "") != root) return false;
+                options.Idle = false;
+                return RootOf(child, all, options, "") == null;
+            }
+
+            // Restrict the real Windows path to the one process started by this test.
+            internal void CheckFixture(System.Diagnostics.Process fixture)
+            {
+                var item = Processes()[fixture.Id];
+                var onlyFixture = new System.Collections.Generic.Dictionary<int, Candidate> { { item.Id, item } };
+                var options = new SmartOptions { Level = 2, Protect = false, Minimized = false };
+                var report = new RunReport { Background = 0 };
+                Optimize(onlyFixture, options, item.Name, report);
+                if (report.Background != 0 || report.ScanFailed) throw new Exception("Excluded test process or scan failure");
+                Optimize(onlyFixture, options, "", report);
+                Console.WriteLine("Fixture optimized {0}, skipped {1}, failed {2}, working set {3} -> {4} MiB",
+                    report.Background, report.Skipped, report.Failed, item.Latest.Working / (double)MiB, item.After / (double)MiB);
+                if (report.Background != 1 || item.After >= item.Latest.Working || fixture.HasExited)
+                    throw new Exception("Expected a successful working-set trim");
+                var repeat = new RunReport { Background = 0 };
+                Optimize(onlyFixture, options, "", repeat);
+                if (repeat.Background != 0 || repeat.Skipped != 1) throw new Exception("Expected cooldown");
+            }
+        }
+    }
+
     internal static class Checks
     {
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
@@ -90,7 +131,7 @@ namespace RamOptimizer
                     gaps.Count, gaps[gaps.Count / 2], gaps[(int)(.95 * gaps.Count)], gaps.Last());
             Pump(800);
             Measure("After switching");
-            page.Window.Close();
+            page.Exit();
             return 0;
         }
 
@@ -318,6 +359,25 @@ namespace RamOptimizer
             Pump(280);
             Check(overlay.Visibility == Visibility.Collapsed && card.CacheMode == null && page.Get<Grid>("Home").IsEnabled,
                 "interrupted dialog entry and cache release");
+            ((RadioButton)buttons[0]).IsChecked = true;
+            Click(page.Get<Button>("Go"));
+            Pump(330);
+            var smartBody = page.Get<StackPanel>("DialogBody");
+            var level = (ContentControl)smartBody.Children[1];
+            CheckSegmentState(level, 1);
+            ((RadioButton)((UniformGrid)level.Content).Children[2]).IsChecked = true;
+            Pump(70);
+            ((RadioButton)((UniformGrid)level.Content).Children[0]).IsChecked = true;
+            Pump(330);
+            CheckSegmentState(level, 0);
+            ReverseSwitch(smartBody.Children.OfType<CheckBox>().Last());
+            Click(page.Get<Button>("Cancel"));
+            Pump(260);
+            Click(page.Get<Button>("Options"));
+            Pump(330);
+            CheckSegmentState((ContentControl)smartBody.Children[1], 1);
+            Click(page.Get<Button>("Dismiss"));
+            Pump(250);
             Click(page.Get<Button>("Minimize"));
             Pump(500);
             Check(window.WindowState == WindowState.Minimized, "title bar system minimize");
@@ -333,6 +393,78 @@ namespace RamOptimizer
             Pump(500);
             Check(window.WindowState == WindowState.Normal, "second restore");
         }
+        [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
+
+        private static void CheckTray()
+        {
+            var prefs = new Preferences(null) { Language = "zh-CN", Threshold = 95 };
+            var page = new Dashboard(prefs);
+            var window = page.Window;
+            window.ShowActivated = false;
+            page.Start();
+            window.Show();
+            Pump(300);
+            var hwnd = new WindowInteropHelper(window).Handle;
+            var close = page.Get<Button>("Quit");
+            var overlay = page.Get<Grid>("Overlay");
+            var cancel = page.Get<Button>("Cancel");
+            var no = page.Get<Button>("NotNow");
+            var yes = page.Get<Button>("Confirm");
+            bool closed = false;
+            window.Closed += (s, e) => closed = true;
+            try
+            {
+                Click(close);
+                Pump(330);
+                Check(window.IsVisible && !page.InTray && !prefs.Auto && no.IsVisible &&
+                    page.Get<TextBlock>("DialogTitle").Text == "要开启自动优化吗？", "close waits for a choice");
+                Click(cancel);
+                Pump(260);
+                Check(window.IsVisible && !prefs.Auto && overlay.Visibility == Visibility.Collapsed, "cancel keeps window open");
+                window.Close();
+                Pump(310);
+                Check(no.IsVisible && !closed, "native close uses the same prompt");
+                Click(no);
+                Pump(370);
+                Check(!window.IsVisible && page.InTray && !prefs.Auto && !closed, "tray without automatic optimization");
+                // Simulate Shell version 4 selection, then a notification click.
+                SendMessage(hwnd, 0x8000 + 77, IntPtr.Zero, new IntPtr(0x10000 | 0x400));
+                Pump(250);
+                Check(window.IsVisible && !page.InTray && !prefs.Auto, "tray selection restores the existing window");
+                Click(close);
+                Pump(310);
+                Click(yes);
+                Pump(380);
+                Check(page.InTray && !window.IsVisible && prefs.Auto && page.Get<CheckBox>("Auto").IsChecked == true,
+                    "enable monitoring and minimize to tray");
+                page.CheckPressure(50, 99);
+                page.CheckPressure(65, 99);
+                Check(page.InTray && overlay.Visibility == Visibility.Visible && prefs.Records.Count == 0,
+                    "tray threshold requires confirmation without running");
+                SendMessage(hwnd, 0x8000 + 77, IntPtr.Zero, new IntPtr(0x10000 | 0x405));
+                Pump(280);
+                Check(window.IsVisible && !page.InTray && page.Get<TextBlock>("DialogTitle").Text == "智能模式" &&
+                    !no.IsVisible, "notification opens pending review");
+                Click(cancel);
+                Pump(270);
+                Click(close);
+                Pump(220);
+                Check(!window.IsVisible && page.InTray && prefs.Records.Count == 0, "enabled monitoring skips prompt");
+                page.Exit();
+                Check(!page.InTray && closed, "explicit exit removes tray icon");
+            }
+            finally { if (!closed) page.Exit(); }
+
+            var other = new Dashboard(new Preferences(null) { CloseToTray = false });
+            other.Window.ShowActivated = false;
+            other.Window.Show();
+            bool exited = false;
+            other.Window.Closed += (s, e) => exited = true;
+            Click(other.Get<Button>("Quit"));
+            Check(exited && !other.InTray, "disabled tray preference closes the application");
+        }
+
         private static void Check(bool ok, string description)
         {
             if (!ok) throw new Exception("FAILED: " + description);
@@ -378,6 +510,11 @@ namespace RamOptimizer
             Render(page, "english");
             Check(page.Window.Title == "Memory Assistant" && openSettings.ToolTip.ToString() == "Settings" &&
                 page.Get<TextBlock>("GoText").Text == "Optimize now" && settings.Language == "en-US", "live English UI");
+            Click(page.Get<Button>("Quit"));
+            Render(page, "tray-en");
+            Check(page.Get<Button>("NotNow").Content.ToString() == "Not now" && confirm.Content.ToString() == "Turn on",
+                "tray prompt follows the language choice");
+            Click(page.Get<Button>("Dismiss"));
             page.Draw(new Snapshot { Total = 16L << 30, Available = 3L << 30, Commit = 17L << 30, Limit = 24L << 30 });
             Render(page, "high-en");
             Check(page.Get<TextBlock>("Status").Text == "High" && page.Get<Border>("StatusChip").Child == page.Get<TextBlock>("Status")
@@ -394,8 +531,16 @@ namespace RamOptimizer
                 Math.Abs(((TranslateTransform)selection.RenderTransform).X - 2 * selection.ActualWidth) < .01,
                 "mode and language share a 40 DIP selector positioned on English");
             Check(page.Get<ScrollViewer>("Scroller").ScrollableHeight == 0, "English settings fit without scrolling");
+            body.Children.OfType<CheckBox>().Single().IsChecked = false;
             VerifyPill(confirm);
             Click(confirm);
+            Check(!settings.CloseToTray, "tray preference saved in general settings");
+            Click(page.Get<Button>("Go"));
+            Render(page, "smart-en");
+            Check(body.Children.OfType<CheckBox>().Count() == 6 && page.Get<ScrollViewer>("Scroller").ScrollableHeight == 0 &&
+                page.Get<Button>("Cancel").Visibility == Visibility.Visible && confirm.Content.ToString() == "Optimize now",
+                "English review and cancel actions");
+            Click(page.Get<Button>("Cancel"));
             var buttons = page.Get<UniformGrid>("Modes").Children;
             ((RadioButton)buttons[2]).IsChecked = true;
             Render(page, "deep-home-en");
@@ -411,6 +556,7 @@ namespace RamOptimizer
             ((RadioButton)buttons[0]).IsChecked = true;
             Click(openSettings);
             picker(1).IsChecked = true;
+            body.Children.OfType<CheckBox>().Single().IsChecked = true;
             Click(confirm);
             Check(settings.Language == "zh-CN" && page.Window.Title == "内存助手", "switch back to Chinese");
         }
@@ -429,13 +575,53 @@ namespace RamOptimizer
             using (var file = File.Create("build/" + name + ".png")) encoder.Save(file);
         }
 
+        private static int Fixture()
+        {
+            using (var form = new System.Windows.Forms.Form())
+            {
+                var memory = new byte[48 << 20];
+                for (int i = 0; i < memory.Length; i += 4096) memory[i] = 1;
+                Console.WriteLine(form.Handle);
+                Console.ReadLine();
+                GC.KeepAlive(memory);
+            }
+            return 0;
+        }
+
+        private static int SmartTest()
+        {
+            var start = new System.Diagnostics.ProcessStartInfo(typeof(Checks).Assembly.Location, "--idle-fixture") {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+            };
+            using (var fixture = System.Diagnostics.Process.Start(start))
+            {
+                try
+                {
+                    if (fixture.StandardOutput.ReadLine() == null) throw new Exception("Fixture failed to start");
+                    System.Threading.Thread.Sleep(4100);
+                    new Memory.SmartSession().CheckFixture(fixture);
+                    Console.WriteLine("OK excluded, idle, cooldown");
+                }
+                finally { fixture.StandardInput.Close(); fixture.WaitForExit(3000); }
+            }
+            return 0;
+        }
+
         [STAThread]
         public static int Main(string[] args)
         {
             try
             {
+                if (Array.IndexOf(args, "--idle-fixture") >= 0) return Fixture();
+                if (Array.IndexOf(args, "--smart-test") >= 0) return SmartTest();
                 if (Array.IndexOf(args, "--software") >= 0) RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
                 if (Array.IndexOf(args, "--profile") >= 0) return Profile();
+                if (Array.IndexOf(args, "--tray") >= 0)
+                {
+                    new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    CheckTray();
+                    return 0;
+                }
                 var live = Memory.Sample();
                 Check(live.Available > 0 && live.Available <= live.Total && live.Commit <= live.Limit &&
                     live.Percent > 0 && live.Percent <= 100, "live physical and commit counters");
@@ -463,10 +649,28 @@ namespace RamOptimizer
                 File.WriteAllLines(Path.Combine(dir, "preferences.txt"), new[] {"1", "85", "True", "True", "True", "32", "test.exe"});
                 var disk = new Preferences(dir);
                 Check(disk.Language == "system" && disk.Excluded == "test.exe", "upgrade from seven-line settings");
+                Check(disk.CloseToTray && new Preferences(null).CloseToTray, "new and upgraded settings enable close to tray");
+                disk.CloseToTray = false;
                 disk.Language = "en-US";
+                disk.Smart.Level = 2;
+                disk.Smart.Children = disk.Smart.Feedback = disk.Smart.Protect = false;
                 for (int i = 0; i < 32; i++) disk.Record("row" + i + "\nmessage");
                 Check(disk.Save(), "save");
                 var loaded = new Preferences(dir);
+                Check(!loaded.CloseToTray, "disabled tray preference persists");
+                Check(loaded.Smart.Level == 2 && !loaded.Smart.Children && !loaded.Smart.Feedback && !loaded.Smart.Protect &&
+                    loaded.Smart.Idle && loaded.Smart.Minimized && loaded.Smart.Adaptive, "smart options round trip");
+                File.WriteAllLines(Path.Combine(dir, "preferences.txt"), new[] {"0", "85", "False", "False", "True", "7", "", "en-US"});
+                Check(!new Preferences(dir).Smart.IncludesApps, "migration preserves self-only mode");
+                var policy = new SmartOptions();
+                Check(Memory.SmartSession.TestFamilies(), "skip excluded families, visible apps and disabled roots");
+                Check(Memory.SmartSession.Budget(1, true, 91) > Memory.SmartSession.Budget(1, true, 60) &&
+                    Memory.SmartSession.Budget(2, false, 40) == Memory.SmartSession.Budget(2, false, 99) &&
+                    Memory.SmartSession.Score(policy, 450, .01, 0, 150, .8) > Memory.SmartSession.Score(policy, 50, .01, 0, 150, .2) &&
+                    Memory.SmartSession.Score(policy, 500, .8, 0, 150, 1) < 0 &&
+                    Memory.SmartSession.Score(policy, 500, 0, 1, 150, 1) < 0 &&
+                    Memory.SmartSession.Score(policy, 500, 0, 0, 5, 1) < 0 &&
+                    Memory.SmartSession.Retained(500, 100, 420) == .2, "adaptive limits, ranking, activity and rebound");
                 Check(loaded.Language == "en-US" && loaded.Mode == 1 && loaded.Auto && loaded.Excluded == "test.exe" && loaded.Deep == ActionSet.Combine &&
                     loaded.Records.Count == 30 && loaded.Records[0] == "row31\nmessage", "settings and bounded history");
                 var report = new RunReport { Time = "12-01 12:00:00", Mode = 2, Requested = 7, Succeeded = 1 };
@@ -495,6 +699,9 @@ namespace RamOptimizer
                 ui.Draw(new Snapshot { Total = 16L << 30, Available = 6L << 30, Commit = 12L << 30, Limit = 24L << 30 });
                 VerifyPill(ui.Get<Button>("Go"));
                 LanguageTests(ui, prefs);
+                Click(ui.Get<Button>("Quit"));
+                Render(ui, "tray");
+                Click(ui.Get<Button>("Cancel"));
                 Click(ui.Get<Button>("Settings"));
                 Render(ui, "settings");
                 Check(ui.Get<ScrollViewer>("Scroller").ScrollableHeight == 0, "Chinese settings fit without scrolling");
@@ -504,6 +711,16 @@ namespace RamOptimizer
                 Check(prefs.Threshold == 90, "threshold change");
                 var modes = ui.Get<UniformGrid>("Modes");
                 ((RadioButton)modes.Children[1]).IsChecked = true;
+                prefs.Auto = true;
+                ui.CheckPressure(0, 95);
+                ui.CheckPressure(15, 95);
+                Check(ui.Get<TextBlock>("DialogTitle").Text == "智能模式" && prefs.Mode == 1 && prefs.Records.Count == 0,
+                    "automatic trigger asks in Smart mode without switching modes");
+                Click(ui.Get<Button>("Cancel"));
+                ui.CheckPressure(31, 95);
+                Check(ui.Get<Grid>("Overlay").Visibility == Visibility.Collapsed && prefs.Records.Count == 0,
+                    "cancel automatic review without immediate repeat");
+                prefs.Auto = false;
                 Click(ui.Get<Button>("Go"));
                 Render(ui, "game");
                 Click(ui.Get<Button>("Dismiss"));
@@ -528,16 +745,30 @@ namespace RamOptimizer
                 Check(ui.Get<Grid>("Overlay").Visibility == Visibility.Collapsed, "history navigation");
                 ((RadioButton)modes.Children[0]).IsChecked = true;
                 Click(ui.Get<Button>("Options"));
-                ((CheckBox)body.Children[0]).IsChecked = false;
+                Render(ui, "smart-settings");
+                var strength = (UniformGrid)((ContentControl)body.Children[1]).Content;
+                var switches = body.Children.OfType<CheckBox>().ToArray();
+                Check(((RadioButton)strength.Children[1]).IsChecked == true && switches.Length == 6 &&
+                    switches.All(b => b.IsChecked == true), "balanced defaults and six smart controls");
+                ((RadioButton)strength.Children[2]).IsChecked = true;
+                switches[0].IsChecked = switches[1].IsChecked = false;
                 Click(ui.Get<Button>("Confirm"));
-                Check(!prefs.Background && prefs.Mode == 0 && !prefs.Auto, "only the test process is eligible");
+                Check(!prefs.Smart.IncludesApps && prefs.Smart.Level == 2 && prefs.Mode == 0 && !prefs.Auto && prefs.Records.Count == 1,
+                    "saving smart settings does not run cleanup");
+                Click(ui.Get<Button>("Go"));
+                body.Children.OfType<CheckBox>().First().IsChecked = true;
+                Render(ui, "smart-review");
+                Click(ui.Get<Button>("Cancel"));
+                Check(!prefs.Smart.IncludesApps && prefs.Records.Count == 1, "cancel discards edits and skips cleanup");
+                Click(ui.Get<Button>("Go"));
+                Check(!body.Children.OfType<CheckBox>().First().IsChecked.Value && !prefs.Smart.IncludesApps, "only the test process is eligible");
                 var frame = new DispatcherFrame();
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(25) };
                 poll.Tick += (s, e) => {
                     if (prefs.Records.Count > 1 || watch.Elapsed.TotalSeconds > 8) frame.Continue = false;
                 };
-                Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => Click(ui.Get<Button>("Go"))));
+                Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => Click(ui.Get<Button>("Confirm"))));
                 poll.Start();
                 Dispatcher.PushFrame(frame);
                 poll.Stop();
@@ -561,7 +792,7 @@ namespace RamOptimizer
                     Console.WriteLine("Window: {0} x {1} DIP, center offset {2}, {3} px", window.ActualWidth, window.ActualHeight, dx, dy);
                     Check(dx <= 2 && dy <= 2 && window.ResizeMode == ResizeMode.CanMinimize, "native window placement");
                     CheckMotion(livePage);
-                    window.Close();
+                    livePage.Exit();
                 }
                 return 0;
             }

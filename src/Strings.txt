@@ -1,9 +1,20 @@
 AppTitle|内存助手|Memory Assistant
-AlreadyRunning|内存助手已在运行。请选择任务栏上的应用图标以打开窗口。|Memory Assistant is already running. Select its icon on the taskbar to open it.
+AlreadyRunning|内存助手已在运行。请从任务栏或系统托盘打开它。|Memory Assistant is already running. Open it from the taskbar or system tray.
 SaveError|无法保存设置|Can’t save settings
-SaveHelp|请检查是否有权写入本地应用数据文件夹。关闭应用后，更改将丢失。|Check that you can write to your local app data folder. Your changes will be lost when you close the app.
+SaveHelp|请检查你是否有权写入本地应用数据文件夹。退出内存助手后，未保存的更改将丢失。|Check that you can write to your local app data folder. Unsaved changes will be lost when you exit Memory Assistant.
 MinimizeLabel|最小化|Minimize
 CloseLabel|关闭|Close
+CloseToTray|关闭窗口时最小化到系统托盘|Minimize to the system tray on close
+TrayHelp|要退出内存助手，请右键单击系统托盘中的内存助手图标，然后选择“退出”。|To exit Memory Assistant, right-click its icon in the system tray and select Exit.
+TrayOpen|打开内存助手|Open Memory Assistant
+TrayExit|退出|Exit
+TrayQuestion|要开启自动优化吗？|Turn on automatic optimization?
+TrayPrompt|内存助手将最小化到系统托盘。开启自动优化后，如果内存使用率连续 15 秒达到或超过 {0}%，你会收到通知。每次优化前都需要你确认。|Memory Assistant will minimize to the system tray. With automatic optimization on, you’ll get a notification if memory usage stays at or above {0}% for 15 seconds. You’ll be asked to confirm each time.
+TrayEnable|开启|Turn on
+TrayDecline|暂不开启|Not now
+TrayAlert|内存使用率已达到或超过 {0}% 并持续 15 秒。选择此通知以查看优化选项。|Memory usage has been at or above {0}% for 15 seconds. Select this notification to review your options.
+TrayError|无法最小化到系统托盘|Can’t minimize to the system tray
+TrayRecovery|请重试。若要退出内存助手，请转到“设置”，关闭“关闭窗口时最小化到系统托盘”选项。|Try again. To exit Memory Assistant, go to Settings and turn off Minimize to the system tray on close.
 OK|确定|OK
 Done|完成|Done
 Save|保存|Save
@@ -24,13 +35,13 @@ Mode2|深度|Deep
 ModeTitle|{0}模式|{0} mode
 Selected|已选择|Selected
 NotSelected|未选择|Not selected
-SmartHint|释放内存助手和已最小化应用的闲置内存。|Free up memory used by this app and minimized apps.
+SmartHint|优先释放闲置应用占用的内存。优化前，你可以查看设置。|Free up memory used by idle apps. Review your settings before you start.
 SelfHint|仅释放内存助手的闲置内存。|Free up memory used by Memory Assistant only.
 GameHint|优化已最小化的应用，并清除低优先级待机内存。|Optimize minimized apps and clear low-priority standby memory.
 GameLocalHint|优化已最小化的应用，跳过前台应用和已排除的进程。|Optimize minimized apps. Skip foreground and excluded processes.
 DeepHint|优化系统内存。需要管理员权限，应用可能会短暂无响应。|System-wide changes require administrator access. Apps may stop responding briefly.
 AutoLabel|自动优化|Automatic optimization
-AutoHint|使用率达到 {0}% 并持续 15 秒后运行|Run after 15 seconds at {0}% or higher
+AutoHint|使用率达到 {0}% 并持续 15 秒后提醒我|Ask after 15 seconds at {0}% or higher
 OptimizeLabel|立即优化|Optimize now
 Running|正在优化…|Optimizing…
 SettingsTitle|设置|Settings
@@ -38,14 +49,37 @@ Language|显示语言|Display language
 SystemLanguage|跟随系统|System
 Threshold|自动优化阈值|Memory usage threshold
 ThresholdValue|自动优化阈值  {0}%|Memory usage threshold  {0}%
-ThresholdHelp|达到阈值 15 秒后运行智能优化。再次运行前需间隔 5 分钟，且使用率需先回落到 {0}% 或以下。|Smart mode runs after 15 seconds at this level or higher. It waits at least 5 minutes between runs. Usage must also drop to {0}% or less.
+ThresholdHelp|达到阈值 15 秒后提醒你。再次提醒前需间隔 5 分钟，且使用率需降至 {0}% 或更低。|You’ll get an alert after 15 seconds. The next alert requires a 5-minute wait and a drop to {0}% or less.
 Exclusions|排除的进程|Excluded processes
-ExclusionsHelp|用逗号分隔进程名，如 chrome.exe, Code.exe。仅适用于智能和游戏模式下的进程优化。|Separate names with commas, like chrome.exe, Code.exe. Applies to apps in Smart and Gaming modes only.
+ExclusionsHelp|用逗号分隔进程名，例如 chrome.exe，Code.exe。仅适用于智能和游戏模式。|Separate names with commas, like chrome.exe, Code.exe. Applies to Smart and Gaming modes only.
 Committed|已提交  {0} / {1} GB|Committed  {0} / {1} GB
 Compression|内存压缩由 Windows 管理。|Windows manages memory compression.
-SmartToggle|包括已最小化的应用|Include minimized apps
-SmartNote|仅优化当前会话中所有窗口都已最小化的应用。关闭此选项后，仅优化内存助手。|An app is included only if all its windows are minimized in your session. Turn this off to optimize Memory Assistant only.
-SmartAuto|自动优化也使用此设置，无需管理员权限。|Automatic optimization uses this setting. You don’t need administrator access.
+CancelLabel|取消|Cancel
+Strength|优化强度|Optimization level
+Level0|温和|Light
+Level1|均衡|Balanced
+Level2|强力|Strong
+LevelHelp0|仅优化占用较多内存且长时间闲置的应用。|Optimize only apps that use more memory and have been idle longer.
+LevelHelp1|优先优化占用内存较多的闲置应用。|Start with idle apps that use the most memory.
+LevelHelp2|包括更多闲置应用。返回这些应用时，响应可能会变慢。|Include more idle apps. They may respond more slowly when you return.
+ChildHelp|只包括与所选应用位于同一文件夹中的闲置子进程。|Include only idle child processes in the same folder as the app.
+ProtectHelp|跳过最近使用或仍在读写数据的应用。关闭此选项后，仍会跳过前台应用和繁忙的进程。|Skip recently used apps and apps that are reading or writing data. Foreground apps and busy processes are always skipped.
+AdaptiveHelp|内存不足时，检查更多应用。可用内存增加到目标值后，提前停止优化。|Check more apps when memory is low. Stop early when enough memory is available.
+FeedbackHelp|如果应用很快再次占用释放的内存，内存助手会延长下次优化前的等待时间。|If an app quickly uses the memory again, Memory Assistant waits longer before optimizing it again.
+SmartToggle|优化已最小化的应用|Optimize minimized apps
+SmartIdle|优化闲置的后台应用|Optimize idle background apps
+SmartChildren|包括关联的子进程|Include child processes
+SmartAdaptive|根据内存使用率调整优化范围|Adjust for memory usage
+SmartProtect|保护最近使用的应用|Protect recently used apps
+SmartFeedback|检测优化后的内存回升|Check if memory usage rises again
+SmartNote|强度越高，优化的应用可能越多。始终跳过前台应用和已排除的进程。|Higher levels include more apps. Foreground apps and excluded processes are always skipped.
+SmartReview|选择“立即优化”将保存这些设置并开始优化。再次打开应用时，可能需要多等一会儿。|Select Optimize now to save these settings and start. Apps may take longer to respond when you return to them.
+SmartAuto|内存使用率已达到 {0}% 并持续 15 秒。要保存这些设置并立即优化吗？|Memory usage reached {0}% for 15 seconds. Save these settings and optimize now?
+SmartAutoSelf|内存使用率已达到 {0}% 并持续 15 秒。要仅优化内存助手吗？|Memory usage reached {0}% for 15 seconds. Optimize Memory Assistant only?
+SmartCount|已优化 {0} 个进程，跳过 {1} 个，未能优化 {2} 个。|Processes optimized  {0} · Skipped  {1} · Failed  {2}
+ScanFailed|无法检查后台应用。请稍后重试。|Couldn’t check background apps. Try again later.
+Rebounded|{0} 个进程的内存使用量已回升。将在 15 分钟内跳过这些进程。|Memory usage rose again for {0} processes. They’ll be skipped for 15 minutes.
+Elapsed|用时 {0} 秒。|Time taken  {0} seconds
 GameToggle|清除低优先级待机内存|Clear low-priority standby memory
 GameNote|游戏模式会优化已最小化的应用，并跳过前台应用和 Java 进程。你可以在“设置”中排除其他游戏进程。|Gaming mode optimizes minimized apps and skips foreground apps and Java processes. You can exclude other games in Settings.
 GameWarning|清除待机内存需要管理员权限。此操作会影响系统缓存，可能增加磁盘读取次数。|Clearing standby memory requires administrator access. It affects the system cache and may increase disk reads.
