@@ -80,7 +80,7 @@ After a test build, you can run additional checks on an interactive Windows desk
 - `.\build\Checks.exe --window` briefly shows a window to verify placement, native window styles, minimize and restore behavior, slider reversals, and dialog transitions. UI settings stay in memory. File-based tests use `build\test-data\`. The checks require no elevation and leave other processes and system caches untouched.
 - `.\build\Checks.exe --profile` records private memory and working set size at idle and after three rounds of mode and language switching. It estimates managed allocations over 1,000 dashboard updates and measures WPF rendering callback intervals during six transitions. These intervals can differ from actual display frame times. Use the same device, display scale, and power mode when comparing builds. Profiling does not force garbage collection or trim working sets.
 
-- `.\build\Checks.exe --smart-test` checks exclusions, idle process optimization and cooldown using only a child process created by the test.
+- `.\build\Checks.exe --smart-test` checks exclusions, idle process optimization and cooldown. Use `.\build\Checks.exe --smart-stress` to also test a previously trimmed working set, transient and persistent foreground lookup failures, and a target moving into the foreground before trimming. Both tests only trim their own child process.
 
 ## Source guide
 

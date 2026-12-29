@@ -34,23 +34,93 @@ namespace RamOptimizer
                 return RootOf(child, all, options, "") == null;
             }
 
-            // Restrict the real Windows path to the one process started by this test.
-            internal void CheckFixture(System.Diagnostics.Process fixture)
+            // Only the process created by this test may appear in the candidate set.
+            private static RunReport Probe(SmartSession session, Candidate item, SmartOptions options, string excluded)
             {
-                var item = Processes()[fixture.Id];
                 var onlyFixture = new System.Collections.Generic.Dictionary<int, Candidate> { { item.Id, item } };
-                var options = new SmartOptions { Level = 2, Protect = false, Minimized = false };
                 var report = new RunReport { Background = 0 };
-                Optimize(onlyFixture, options, item.Name, report);
-                if (report.Background != 0 || report.ScanFailed) throw new Exception("Excluded test process or scan failure");
-                Optimize(onlyFixture, options, "", report);
-                Console.WriteLine("Fixture optimized {0}, skipped {1}, failed {2}, working set {3} -> {4} MiB",
-                    report.Background, report.Skipped, report.Failed, item.Latest.Working / (double)MiB, item.After / (double)MiB);
-                if (report.Background != 1 || item.After >= item.Latest.Working || fixture.HasExited)
-                    throw new Exception("Expected a successful working-set trim");
-                var repeat = new RunReport { Background = 0 };
-                Optimize(onlyFixture, options, "", repeat);
-                if (repeat.Background != 0 || repeat.Skipped != 1) throw new Exception("Expected cooldown");
+                session.Optimize(onlyFixture, options, excluded, report);
+                return report;
+            }
+
+            private static void Expect(string stage, RunReport report, int trimmed, int skipped, bool scanFailed = false)
+            {
+                if (report.ScanFailed != scanFailed || report.Background != trimmed ||
+                    report.Skipped != skipped || report.Failed != 0)
+                    throw new Exception(String.Format("{0}: scanFailed={1}, trimmed={2}, skipped={3}, failed={4}",
+                        stage, report.ScanFailed, report.Background, report.Skipped, report.Failed));
+            }
+
+            private void Prepare(System.Diagnostics.Process fixture, SmartOptions options)
+            {
+                // A live allocation is not necessarily resident. Touch it before the
+                // sample window and verify the age and memory preconditions directly.
+                Checks.FixtureCommand(fixture, "touch");
+                var wait = System.Diagnostics.Stopwatch.StartNew();
+                Reading sample;
+                while (true)
+                {
+                    if (fixture.HasExited || !Measure(fixture.Handle, out sample))
+                        throw new Exception("Fixture exited or could not be measured");
+                    double age = (DateTime.UtcNow.ToFileTimeUtc() - sample.Birth) / 10000000d;
+                    if (sample.Size >= 32 * MiB && age >= MinimumIdleSeconds(options) + .1) return;
+                    if (wait.ElapsedMilliseconds >= 10000)
+                        throw new Exception(String.Format("Fixture not ready: age {0:F2}s, resident {1:F2} MiB", age, sample.Size / (double)MiB));
+                    if (sample.Size < 32 * MiB) Checks.FixtureCommand(fixture, "touch");
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
+
+            internal static void CheckFixture(System.Diagnostics.Process fixture, IntPtr hwnd, bool stress)
+            {
+                int pid;
+                Candidate item;
+                if (GetWindowThreadProcessId(hwnd, out pid) == 0 || pid != fixture.Id || IsWindowVisible(hwnd) ||
+                    !Processes().TryGetValue(pid, out item)) throw new Exception("Fixture window or process missing");
+                var options = new SmartOptions { Level = 2, Protect = false, Minimized = false };
+                var session = new SmartSession();
+                if (stress)
+                {
+                    Checks.FixtureCommand(fixture, "evict");
+                    int calls = 0;
+                    // Fail the first two lookups in each scan, then use the real desktop.
+                    session = new SmartSession(() => ++calls % 3 == 0 ? GetForegroundWindow() : IntPtr.Zero);
+                }
+                session.Prepare(fixture, options);
+                Expect("exclusion", Probe(session, item, options, item.Name), 0, 0);
+                if (stress)
+                {
+                    Expect("no foreground", Probe(new SmartSession(() => IntPtr.Zero), item, options, ""), 0, 0, true);
+                    var lost = new SmartSession(() => item.First.Birth == 0 ? GetForegroundWindow() : IntPtr.Zero);
+                    Expect("focus lost before trim", Probe(lost, item, options, ""), 0, 1, true);
+                    item.First = new Reading();
+                    int attempts = 0;
+                    var active = new SmartSession(() => item.First.Birth == 0 ? GetForegroundWindow() :
+                        (++attempts < 3 ? IntPtr.Zero : hwnd));
+                    Expect("fixture became foreground", Probe(active, item, options, ""), 0, 1);
+                    if (attempts != 3 || item.After.HasValue || (item.State & Windows.Visible) == 0)
+                        throw new Exception("Foreground transition was not rechecked");
+                }
+
+                var report = Probe(session, item, options, "");
+                Console.WriteLine("Fixture state {0}, score {1:F1}, working set {2:F2} -> {3} MiB",
+                    item.State, item.Score, item.Latest.Working / (double)MiB,
+                    item.After.HasValue ? (item.After.Value / (double)MiB).ToString("F2") : "unavailable");
+                Expect("idle trim", report, 1, 0);
+                if (!item.After.HasValue || item.After >= item.Latest.Working || fixture.HasExited)
+                    throw new Exception("Trim succeeded but working-set reduction could not be verified");
+
+                // Restore residency so the size filter cannot masquerade as a cooldown.
+                session.Prepare(fixture, options);
+                Candidate repeat;
+                if (!Processes().TryGetValue(pid, out repeat)) throw new Exception("Fixture missing at cooldown check");
+                Expect("cooldown", Probe(session, repeat, options, ""), 0, 1);
+                Outcome outcome;
+                if (!session.history.TryGetValue(pid, out outcome) || outcome.Birth != repeat.First.Birth ||
+                    outcome.Until <= session.clock.Elapsed.TotalSeconds || repeat.First.Size < 32 * MiB ||
+                    session.Rank(repeat, options)) throw new Exception("Cooldown could not be verified");
+                outcome.Until = 0;
+                if (!session.Rank(repeat, options)) throw new Exception("Fixture still ineligible after cooldown expired");
             }
         }
     }
@@ -575,20 +645,48 @@ namespace RamOptimizer
             using (var file = File.Create("build/" + name + ".png")) encoder.Save(file);
         }
 
+        [DllImport("psapi.dll")] private static extern bool EmptyWorkingSet(IntPtr process);
+
         private static int Fixture()
         {
             using (var form = new System.Windows.Forms.Form())
             {
                 var memory = new byte[48 << 20];
-                for (int i = 0; i < memory.Length; i += 4096) memory[i] = 1;
                 Console.WriteLine(form.Handle);
-                Console.ReadLine();
+                string command;
+                while ((command = Console.ReadLine()) != null)
+                {
+                    if (command == "touch")
+                    {
+                        for (int i = 0; i < memory.Length; i += 4096) memory[i]++;
+                    }
+                    else if (command == "evict")
+                    {
+                        for (int i = 0; i < memory.Length; i += 4096) memory[i]++;
+                        if (!EmptyWorkingSet(new IntPtr(-1))) return 1;
+                    }
+                    else return 1;
+                    Console.WriteLine(command);
+                }
                 GC.KeepAlive(memory);
             }
             return 0;
         }
 
-        private static int SmartTest()
+        private static string FixtureReply(System.Diagnostics.Process fixture)
+        {
+            var reply = fixture.StandardOutput.ReadLineAsync();
+            if (!reply.Wait(15000)) throw new TimeoutException("Fixture did not respond within 15 seconds");
+            return reply.Result;
+        }
+
+        internal static void FixtureCommand(System.Diagnostics.Process fixture, string command)
+        {
+            fixture.StandardInput.WriteLine(command);
+            if (FixtureReply(fixture) != command) throw new Exception("Fixture failed to " + command);
+        }
+
+        private static int SmartTest(bool stress)
         {
             var start = new System.Diagnostics.ProcessStartInfo(typeof(Checks).Assembly.Location, "--idle-fixture") {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
@@ -597,10 +695,10 @@ namespace RamOptimizer
             {
                 try
                 {
-                    if (fixture.StandardOutput.ReadLine() == null) throw new Exception("Fixture failed to start");
-                    System.Threading.Thread.Sleep(4100);
-                    new Memory.SmartSession().CheckFixture(fixture);
-                    Console.WriteLine("OK excluded, idle, cooldown");
+                    long hwnd;
+                    if (!long.TryParse(FixtureReply(fixture), out hwnd)) throw new Exception("Fixture failed to start");
+                    Memory.SmartSession.CheckFixture(fixture, new IntPtr(hwnd), stress);
+                    Console.WriteLine("OK excluded, idle, cooldown" + (stress ? ", eviction, focus transitions" : ""));
                 }
                 finally { fixture.StandardInput.Close(); fixture.WaitForExit(3000); }
             }
@@ -613,7 +711,8 @@ namespace RamOptimizer
             try
             {
                 if (Array.IndexOf(args, "--idle-fixture") >= 0) return Fixture();
-                if (Array.IndexOf(args, "--smart-test") >= 0) return SmartTest();
+                if (Array.IndexOf(args, "--smart-test") >= 0) return SmartTest(false);
+                if (Array.IndexOf(args, "--smart-stress") >= 0) return SmartTest(true);
                 if (Array.IndexOf(args, "--software") >= 0) RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
                 if (Array.IndexOf(args, "--profile") >= 0) return Profile();
                 if (Array.IndexOf(args, "--tray") >= 0)
