@@ -67,7 +67,16 @@
 .\build.ps1 -Test
 ```
 
-测试会在 `build` 生成离屏界面预览并验证实时读数、压力触发、保护名单、模式切换、配置、历史记录和仅针对测试进程自身的优化。若发布版仍在运行，可用 `.\build.ps1 -Test -NoPublish` 只生成构建目录下的文件。
+测试会验证实时读数、压力触发、保护名单、模式切换、配置、历史记录和仅针对测试进程自身的优化。运行 `.\build.ps1 -Test -NoPublish` 可以在不创建或更新 `dist\` 的情况下完成测试。
+
+| 目录 | 内容 |
+| --- | --- |
+| `build\` | 本地编译的程序、测试程序和生成的应用图标 |
+| `build\previews\` | 测试生成的 PNG 界面预览图 |
+| `build\test-data\` | 测试专用设置与历史记录 |
+| `dist\` | 可独立运行的 `RAMOptimizer.exe` 和校验文件 `SHA256SUMS.txt` |
+
+单独运行 `.\build.ps1 -Clean` 可清理本地编译的程序、测试程序、图标、测试设置、测试历史记录及 `build\previews\` 下的全部 PNG 文件。`dist\` 和实际应用的用户设置会保留。
 
 完成测试构建后，可在交互式桌面运行 `.\build\Checks.exe --window`。它会短暂显示测试窗口，检查居中位置、原生窗口样式、系统最小化与还原、滑块反向移动和弹窗进出。界面测试使用内存中的临时设置，配置读写测试使用 `build\test-data\`。测试不请求管理员权限，不清理外部进程和全局缓存。
 
@@ -75,10 +84,11 @@
 
 使用 `.\build\Checks.exe --smart-test` 可以验证排除名单、闲置应用优化和冷却时间。使用 `.\build\Checks.exe --smart-stress` 还可以模拟工作集已被裁剪、暂时或持续无法读取前台窗口，以及优化前目标切换到前台的情况。两项测试只处理测试程序自行创建的子进程。
 
+在交互式桌面运行 `.\build\Checks.exe --tray` 可测试托盘图标、通知、还原和退出。
+
 ## 源码导航
 
-- [系统托盘和通知](src/TrayIcon.cs) · 在交互式桌面运行 `.\build\Checks.exe --tray` 可测试托盘图标、通知、还原和退出。
-
+- [系统托盘和通知](src/TrayIcon.cs)
 - [主窗口与 Material 3 控件](src/Main.xaml) · [鼠标与键盘焦点提示](src/InputCue.cs) · [交互、配置与结果展示](src/App.cs)
 - [智能模式](src/Smart.cs) · [系统接口、筛选与自动优化](src/Memory.cs) · [本地记录](src/Preferences.cs)
 - [界面语言与结果格式](src/UiText.cs) · [中英文文本](src/Strings.txt)

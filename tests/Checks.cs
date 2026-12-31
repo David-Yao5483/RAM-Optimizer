@@ -642,7 +642,8 @@ namespace RamOptimizer
             output.Render(root);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(output));
-            using (var file = File.Create("build/" + name + ".png")) encoder.Save(file);
+            var previews = Directory.CreateDirectory(Path.Combine("build", "previews"));
+            using (var file = File.Create(Path.Combine(previews.FullName, name + ".png"))) encoder.Save(file);
         }
 
         [DllImport("psapi.dll")] private static extern bool EmptyWorkingSet(IntPtr process);

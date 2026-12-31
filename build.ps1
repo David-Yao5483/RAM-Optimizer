@@ -1,11 +1,39 @@
-param([switch]$Test, [switch]$NoPublish)
+[CmdletBinding(DefaultParameterSetName = 'Build')]
+param(
+    [Parameter(ParameterSetName = 'Build')][switch]$Test,
+    [Parameter(ParameterSetName = 'Build')][switch]$NoPublish,
+    [Parameter(ParameterSetName = 'Clean', Mandatory)][switch]$Clean
+)
 $ErrorActionPreference = "Stop"
 Push-Location $PSScriptRoot
 try {
+    if ($Clean) {
+        # Older checkouts may contain unrelated projects under build. Never delete the tree.
+        $folders = 'build', 'build\test-data', 'build\previews'
+        foreach ($folder in $folders) {
+            if (Test-Path -LiteralPath $folder) {
+                $item = Get-Item -LiteralPath $folder -Force
+                if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Refusing to clean linked or invalid directory: $folder"
+                }
+            }
+        }
+        $outputs = @('build\app.ico', 'build\Checks.exe', 'build\RAMOptimizer.exe',
+                     'build\test-data\preferences.txt', 'build\test-data\history.txt')
+        if (Test-Path -LiteralPath 'build\previews') {
+            $outputs += Get-ChildItem -LiteralPath 'build\previews' -File -Filter '*.png' |
+                Select-Object -ExpandProperty FullName
+        }
+        foreach ($path in $outputs) {
+            if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
+        }
+        return
+    }
+
     $framework = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
     $compiler = "$framework\csc.exe"
     if (!(Test-Path -LiteralPath $compiler)) { throw "64-bit .NET Framework 4.8 is required." }
-    New-Item -ItemType Directory -Path build,dist -Force | Out-Null
+    New-Item -ItemType Directory -Path build -Force | Out-Null
 
     # Render the application mark into a multi-resolution Windows icon.
     Add-Type -AssemblyName System.Drawing
@@ -62,6 +90,7 @@ try {
     if ($NoPublish) {
         Get-Item -LiteralPath .\build\RAMOptimizer.exe | Select-Object FullName,Length
     } else {
+        New-Item -ItemType Directory -Path dist -Force | Out-Null
         Copy-Item -LiteralPath .\build\RAMOptimizer.exe -Destination .\dist\RAMOptimizer.exe
         $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath .\dist\RAMOptimizer.exe).Hash.ToLowerInvariant()
         Set-Content -LiteralPath .\dist\SHA256SUMS.txt -Value "$digest  RAMOptimizer.exe" -Encoding ASCII
