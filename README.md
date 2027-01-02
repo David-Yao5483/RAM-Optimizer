@@ -11,7 +11,7 @@ RAM Optimizer is a portable Windows app for monitoring physical memory and syste
 
 Download **RAMOptimizer.exe** from [GitHub Releases](https://github.com/David-Yao5483/RAM-Optimizer/releases/latest) and double-click it. No installation or administrator privileges are needed to open the app. On first launch, it only monitors memory, updating once a second.
 
-If you downloaded the source code, open Windows PowerShell or PowerShell 7 in the repository root and run these commands.
+If you downloaded the source code, open a 64-bit session of Windows PowerShell or PowerShell 7 in the repository root and run these commands.
 
 ```powershell
 .\build.ps1
@@ -53,21 +53,32 @@ The app leaves other processes running and does not change memory compression, t
 - Only apps in your account and session are eligible. Background apps need a hidden top-level window. Windowless helpers must belong to an eligible app and share its folder.
 - **Protect recently used apps** extends idle times and tightens CPU and I/O limits. Busy processes are always skipped. Activity samples can miss some workloads. Exclude important apps in Settings.
 - **Adjust for memory usage** checks available memory after each batch of three processes and stops early when the target is met.
-- Each optimized process is skipped for at least 5 minutes. With the memory usage check on, the app samples working sets again after about 1.5 seconds. If more than half the reduction is lost, the wait increases to 15 minutes. Activity and feedback data are cleared on exit.
+- Each optimized process is skipped for at least 5 minutes. With **Check if memory usage rises again** enabled, the app samples working sets again after about 1.5 seconds. If more than half the reduction is lost, the wait increases to 15 minutes. Activity and feedback data are cleared on exit.
 
 ## Automatic optimization
 
-**Off by default.** When enabled, automatic optimization uses Smart mode only. The default threshold is 85%, adjustable from 60% to 95%. Usage must stay at or above the threshold for 15 seconds. You’ll be asked to confirm each time. If the window is minimized, the taskbar icon flashes. No optimization starts until you confirm. Before another prompt, at least five minutes must pass and usage must have dropped at least five percentage points below the threshold.
+**Automatic optimization is off by default.** Turn it on in the main window. When memory usage stays at or above the threshold for 15 seconds, the app asks before running Smart mode. The threshold defaults to 85% and can be set from 60% to 95%. Automatic runs always use Smart mode, even if you selected Gaming or Deep for manual runs.
 
-With automatic optimization on, monitoring continues in the system tray. Select the notification or restore the window to review the options. Monitoring stops when you exit. Settings and history are stored in `%LOCALAPPDATA%\RAMOptimizer\`.
+| When prompted | How to respond |
+| --- | --- |
+| The window is active | Review your Smart settings in the app, then choose **Optimize now** or **Cancel**. |
+| The window is inactive, minimized, or in the system tray | In the Windows notification, choose **Yes** to use your saved Smart settings or **Cancel** to skip this run. Select the notification body to review the settings in the app. |
+
+**To skip confirmation for automatic runs**, open **Settings**, turn on **Run Smart optimization silently**, and select **Save**. This option is off when upgrading from v1.1.1. Turning off automatic optimization also resets it. Manual runs still ask for confirmation.
+
+Before another trigger, at least 5 minutes must pass and usage must drop at least 5 percentage points below the threshold. For example, at the default 85% threshold, usage must first fall to 80% or less. Exiting stops monitoring. The app stores settings, history, and the notification icon in `%LOCALAPPDATA%\RAMOptimizer\`.
 
 ## Reading the results
+
+If the window is in the background when a run finishes, the app sends a Windows result notification for any mode, including silent runs. Select it to restore the window. Windows notification settings control whether you see the alert.
+
+Silent runs and runs approved with **Yes** skip the in-app result dialog. Use the history icon to see the last 30 results, even if you missed a notification.
 
 The app uses units based on powers of 1024. The signed result is the change in available physical memory across the whole system, including activity from other apps. Windows already counts standby pages as available, so clearing them can produce a small or negative change. To assess gaming performance, also compare load times, frame times, and hard page faults.
 
 ## Build and test
 
-The build script uses the 64-bit .NET Framework compiler included with Windows. No NuGet packages are required. The default build copies the executable to `dist\`. To run checks before copying it, use the following command from the repository root.
+The build script uses the 64-bit .NET Framework compiler and Windows Runtime metadata in `%WINDIR%\System32\WinMetadata`. No NuGet packages are required. The default build copies the executable to `dist\`. To run checks before copying it, use the following command from the repository root.
 
 ```powershell
 .\build.ps1 -Test
@@ -77,23 +88,24 @@ The checks cover live readings, pressure thresholds, process exclusions, mode sw
 
 | Directory | Contents |
 | --- | --- |
-| `build\` | Local executables and the generated app icon |
+| `build\` | Local executables and generated app and notification icons |
 | `build\previews\` | Offscreen PNG previews generated by the tests |
 | `build\test-data\` | Test preferences and history |
 | `dist\` | Standalone `RAMOptimizer.exe` and its checksum file `SHA256SUMS.txt` |
 
-Run `.\build.ps1 -Clean` separately to remove the local build executables, icon, test preferences, test history, and all PNGs in `build\previews\`. It leaves `dist\` and your application settings intact.
+Run `.\build.ps1 -Clean` separately to remove the local build executables, icons, test preferences, test history, and all PNGs in `build\previews\`. It leaves `dist\` and your application settings intact.
 
 After a test build, you can run additional checks on an interactive Windows desktop.
 
 - `.\build\Checks.exe --window` briefly shows a window to verify placement, native window styles, minimize and restore behavior, slider reversals, and dialog transitions. UI settings stay in memory. File-based tests use `build\test-data\`. The checks require no elevation and leave other processes and system caches untouched.
 - `.\build\Checks.exe --profile` records private memory and working set size at idle and after three rounds of mode and language switching. It estimates managed allocations over 1,000 dashboard updates and measures WPF rendering callback intervals during six transitions. These intervals can differ from actual display frame times. Use the same device, display scale, and power mode when comparing builds. Profiling does not force garbage collection or trim working sets.
-- `.\build\Checks.exe --tray` tests the tray icon, notifications, restore, and exit.
+- `.\build\Checks.exe --tray` checks window focus, the system tray, reminders, and silent optimization using a test notification service.
+- `.\build\Checks.exe --toast` sends a temporary Windows notification and verifies the buttons and cross-process callback. Run it on an interactive desktop with notifications enabled.
 - `.\build\Checks.exe --smart-test` checks exclusions, idle process optimization and cooldown. Use `.\build\Checks.exe --smart-stress` to also test a previously trimmed working set, transient and persistent foreground lookup failures, and a target moving into the foreground before trimming. Both tests only trim their own child process.
 
 ## Source guide
 
-- [System tray and notifications](src/TrayIcon.cs)
+- [System tray](src/TrayIcon.cs) · [Windows notifications](src/Notifications.cs)
 - [Main window and Material 3 controls](src/Main.xaml) · [Pointer and keyboard feedback](src/InputCue.cs) · [Interaction, configuration, and results](src/App.cs)
 - [Smart mode](src/Smart.cs) · [Windows APIs, process filtering, and automatic optimization](src/Memory.cs) · [Settings and history](src/Preferences.cs)
 - [Localization and result formatting](src/UiText.cs) · [English and Chinese strings](src/Strings.txt)
