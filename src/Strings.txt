@@ -9,7 +9,7 @@ TrayHelp|要退出内存助手，请右键单击系统托盘中的内存助手�
 TrayOpen|打开内存助手|Open Memory Assistant
 TrayExit|退出|Exit
 TrayQuestion|要开启自动优化吗？|Turn on automatic optimization?
-TrayPrompt|内存助手将最小化到系统托盘。开启自动优化后，如果内存使用率连续 15 秒达到或超过 {0}%，你会收到通知。每次优化前都需要你确认。|Memory Assistant will minimize to the system tray. With automatic optimization on, you’ll get a notification if memory usage stays at or above {0}% for 15 seconds. You’ll be asked to confirm each time.
+TrayPrompt|内存助手将最小化到系统托盘。开启后，如果内存使用率连续 15 秒达到或超过 {0}%，你会收到优化提醒。|Memory Assistant will minimize to the system tray. If you turn on automatic optimization, you’ll be asked to confirm when memory usage stays at or above {0}% for 15 seconds.
 TrayEnable|开启|Turn on
 TrayDecline|暂不开启|Not now
 TrayAlert|内存使用率已达到或超过 {0}% 并持续 15 秒。选择此通知以查看优化选项。|Memory usage has been at or above {0}% for 15 seconds. Select this notification to review your options.
@@ -42,6 +42,20 @@ GameLocalHint|优化已最小化的应用，跳过前台应用和已排除的进
 DeepHint|优化系统内存。需要管理员权限，应用可能会短暂无响应。|System-wide changes require administrator access. Apps may stop responding briefly.
 AutoLabel|自动优化|Automatic optimization
 AutoHint|使用率达到 {0}% 并持续 15 秒后提醒我|Ask after 15 seconds at {0}% or higher
+SilentAuto|静默运行智能优化|Run Smart optimization silently
+SilentHelp|使用已保存的智能模式设置优化内存，无需确认。|Use your saved Smart settings without asking first.
+SilentDisabled|请先在主窗口开启自动优化。|Turn on automatic optimization in the main window first.
+SilentHint|使用率达到 {0}% 并持续 15 秒后自动优化|Optimize after 15 seconds at {0}%+
+AskSmart|要立即优化内存吗？|Optimize memory now?
+AskSmartSelf|要仅优化内存助手吗？|Optimize Memory Assistant only?
+AskDetails|内存使用率已连续 15 秒达到或超过 {0}%。将使用已保存的智能模式设置。|Memory usage stayed at or above {0}% for 15 seconds. We’ll use your saved Smart settings.
+ToastCancel|否|Cancel
+ToastYes|是|Yes
+SmartDone|智能优化已完成|Smart optimization complete
+GamingDone|游戏模式优化已完成|Gaming mode optimization complete
+DeepDone|深度优化已完成|Deep optimization complete
+PartialResult|部分优化未完成|Some optimizations didn’t finish
+CheckHistory|请在优化历史记录中查看详细信息。|Check your optimization history for details.
 OptimizeLabel|立即优化|Optimize now
 Running|正在优化…|Optimizing…
 SettingsTitle|设置|Settings
@@ -49,9 +63,9 @@ Language|显示语言|Display language
 SystemLanguage|跟随系统|System
 Threshold|自动优化阈值|Memory usage threshold
 ThresholdValue|自动优化阈值  {0}%|Memory usage threshold  {0}%
-ThresholdHelp|达到阈值 15 秒后提醒你。再次提醒前需间隔 5 分钟，且使用率需降至 {0}% 或更低。|You’ll get an alert after 15 seconds. The next alert requires a 5-minute wait and a drop to {0}% or less.
+ThresholdHelp|再次触发前需间隔 5 分钟，且使用率需降至 {0}% 或更低。|To trigger again, 5 minutes must pass and usage must drop to {0}% or less.
 Exclusions|排除的进程|Excluded processes
-ExclusionsHelp|用逗号分隔进程名，例如 chrome.exe，Code.exe。仅适用于智能和游戏模式。|Separate names with commas, like chrome.exe, Code.exe. Applies to Smart and Gaming modes only.
+ExclusionsHelp|用逗号分隔进程名。仅适用于智能和游戏模式。|Separate names with commas. Applies to Smart and Gaming modes only.
 Committed|已提交  {0} / {1} GB|Committed  {0} / {1} GB
 Compression|内存压缩由 Windows 管理。|Windows manages memory compression.
 CancelLabel|取消|Cancel

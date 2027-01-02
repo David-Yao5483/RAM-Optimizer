@@ -1,7 +1,6 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
@@ -47,7 +46,7 @@ namespace RamOptimizer
                     reopen.Set();
                     return 0;
                 }
-                var prefs = new Preferences(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RAMOptimizer"));
+                var prefs = new Preferences(Preferences.DefaultFolder);
                 if (!first)
                 {
                     // Older versions hold the mutex but do not listen for reopen requests.
@@ -77,6 +76,9 @@ namespace RamOptimizer
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Memory.SmartSession smart = new Memory.SmartSession();
         private readonly Pressure pressure = new Pressure();
+        private readonly INotifications notifications;
+        private bool pendingReview;
+        private bool Background { get { return InTray || Window.WindowState == WindowState.Minimized || !Window.IsActive; } }
         private UiText ui;
         private readonly string[] icons = {
             "M10 1 L11.5 7.5 L18 10 L11.5 12.5 L10 19 L7.5 12.5 L1 10 L7.5 7.5 Z",
@@ -112,9 +114,10 @@ namespace RamOptimizer
         private TextBlock Label(string name) { return Get<TextBlock>(name); }
         private StackPanel Body { get { return Get<StackPanel>("DialogBody"); } }
         private long Now { get { return clock.ElapsedMilliseconds / 1000; } }
-        internal Dashboard(Preferences options)
+        internal Dashboard(Preferences options, INotifications alerts = null)
         {
             prefs = options;
+            notifications = alerts ?? new Notifications();
             Application.Current.Resources["HalfHeight"] = new PillRadius();
             var assembly = Assembly.GetExecutingAssembly();
             var mapper = new XamlTypeMapper(new string[0]);
@@ -185,7 +188,17 @@ namespace RamOptimizer
             var toggle = Get<CheckBox>("Auto");
             toggle.IsChecked = prefs.Auto;
             SetupSwitch(toggle);
-            toggle.Click += (s, e) => { prefs.Auto = toggle.IsChecked == true; Save(); };
+            toggle.Click += (s, e) => {
+                prefs.Auto = toggle.IsChecked == true;
+                if (!prefs.Auto)
+                {
+                    prefs.SilentAuto = false;
+                    ClearReview();
+                    pressure.Ready(Now, 0, prefs.Threshold, false);
+                }
+                Refresh();
+                Save();
+            };
             var modes = Get<UniformGrid>("Modes");
             for (int i = 0; i < icons.Length; i++)
             {
@@ -195,6 +208,7 @@ namespace RamOptimizer
             }
             SetupSegments(Get<ContentControl>("ModePicker"), prefs.Mode, SelectMode);
             DrawBackground();
+            Window.Activated += (s, e) => ReviewPending();
             Window.StateChanged += (s, e) => {
                 if (Window.WindowState != WindowState.Minimized && !running) Tick();
             };
@@ -254,12 +268,15 @@ namespace RamOptimizer
             }
             if (Window.WindowState == WindowState.Minimized) SystemCommands.RestoreWindow(Window);
             Window.Activate();
+            ReviewPending();
             if (editing) Btn("Dismiss").Focus();
         }
 
         internal void EndSession()
         {
+            if (exiting) return;
             exiting = true;
+            notifications.Dispose();
             if (InTray) { tray.Dispose(); tray = null; }
         }
 
@@ -439,7 +456,7 @@ namespace RamOptimizer
             }
             Label("Hint").Text = ui[prefs.Mode == 0 ? (prefs.Smart.IncludesApps ? "SmartHint" : "SelfHint") :
                 prefs.Mode == 1 ? (prefs.GameLow ? "GameHint" : "GameLocalHint") : "DeepHint"];
-            Label("AutoHint").Text = ui.Format("AutoHint", prefs.Threshold);
+            Label("AutoHint").Text = ui.Format(prefs.Auto && prefs.SilentAuto ? "SilentHint" : "AutoHint", prefs.Threshold);
         }
 
         private static Point Dial(double fraction)
@@ -543,8 +560,20 @@ namespace RamOptimizer
         }
         internal void CheckPressure(long now, double usage)
         {
-            if (!pressure.Ready(now, usage, prefs.Threshold, prefs.Auto && !editing && !running)) return;
+            if (!pressure.Ready(now, usage, prefs.Threshold, prefs.Auto && !editing && !running && !exiting)) return;
             pressure.Reset(now);
+            ClearReview();
+            if (prefs.SilentAuto)
+            {
+                Run(true, ActionSet.None, true);
+                return;
+            }
+            if (Background)
+            {
+                pendingReview = notifications.Show(ui, ui[prefs.Smart.IncludesApps ? "AskSmart" : "AskSmartSelf"],
+                    ui.Format("AskDetails", prefs.Threshold), true, Reply);
+                if (pendingReview) return;
+            }
             Configure(true, true);
             if (InTray) tray.Notify(ui.Format("TrayAlert", prefs.Threshold));
             else if (Window.IsVisible && !Window.IsActive)
@@ -554,8 +583,28 @@ namespace RamOptimizer
                 FlashWindowEx(ref flash);
             }
         }
+        private void ClearReview()
+        {
+            if (!pendingReview) return;
+            pendingReview = false;
+            notifications.Clear();
+        }
+        private void ReviewPending()
+        {
+            if (!pendingReview || exiting || editing || running) return;
+            ClearReview();
+            if (prefs.Auto) Configure(true, true);
+        }
+        private void Reply(string action)
+        {
+            if (!pendingReview || exiting || editing || running || !prefs.Auto) return;
+            if (action == "open") { Restore(); return; }
+            ClearReview();
+            if (action == "yes") Run(true, ActionSet.None, true);
+        }
         private void Show(string title, string label, Action callback)
         {
+            ClearReview();
             Cues.ChangePage();
             previousFocus = Keyboard.FocusedElement;
             editing = true;
@@ -571,7 +620,7 @@ namespace RamOptimizer
             Btn("Confirm").IsEnabled = true;
             Body.Children.Clear();
             Get<ScrollViewer>("Scroller").ScrollToTop();
-            Btn("Dismiss").Focus();
+            if (Window.IsActive) Btn("Dismiss").Focus();
             var card = Get<Border>("DialogCard");
             // Composite the card as one surface during motion. Restore vector text
             // for editing and release the surface as soon as the transition ends.
@@ -601,7 +650,7 @@ namespace RamOptimizer
                 Get<Grid>("Home").IsEnabled = true;
                 Get<Grid>("TitleBar").IsEnabled = true;
                 leaving = editing = false;
-                if (previousFocus != null) Keyboard.Focus(previousFocus);
+                if (Window.IsActive && previousFocus != null) Keyboard.Focus(previousFocus);
                 previousFocus = null;
                 if (after != null) after();
             });
@@ -738,26 +787,31 @@ namespace RamOptimizer
             var closeToTray = Toggle(ui["CloseToTray"], prefs.CloseToTray);
             closeToTray.ToolTip = ui["TrayHelp"];
             AutomationProperties.SetHelpText(closeToTray, ui["TrayHelp"]);
+            var silent = Toggle(ui["SilentAuto"], prefs.Auto && prefs.SilentAuto);
+            silent.IsEnabled = prefs.Auto;
+            silent.ToolTip = ui[prefs.Auto ? "SilentHelp" : "SilentDisabled"];
+            ToolTipService.SetShowOnDisabled(silent, true);
+            AutomationProperties.SetHelpText(silent, (string)silent.ToolTip);
             var title = Note(ui.Format("ThresholdValue", prefs.Threshold), true);
             var slider = new ThresholdSlider(this) { Minimum = 60, Maximum = 95, TickFrequency = 5, IsSnapToTickEnabled = true,
                 SmallChange = 5, LargeChange = 5, Value = prefs.Threshold, Margin = new Thickness(0, 0, 0, 4) };
             AutomationProperties.SetName(slider, ui["Threshold"]);
             Body.Children.Add(slider);
-            var help = Note(ui.Format("ThresholdHelp", prefs.Threshold - 5));
+            slider.ToolTip = ui.Format("ThresholdHelp", prefs.Threshold - 5);
             slider.ValueChanged += (s, e) => {
                 title.Text = ui.Format("ThresholdValue", slider.Value);
-                help.Text = ui.Format("ThresholdHelp", slider.Value - 5);
+                slider.ToolTip = ui.Format("ThresholdHelp", slider.Value - 5);
             };
             Note(ui["Exclusions"], true);
             var list = new TextBox { Text = prefs.Excluded, MaxLength = 500 };
             AutomationProperties.SetName(list, ui["Exclusions"]);
             Body.Children.Add(list);
             Note(ui["ExclusionsHelp"]);
-            Note(ui.Format("Committed", Snapshot.Size(current.Commit), Snapshot.Size(current.Limit)), true);
-            Note(ui["Compression"]);
+            Note(ui.Format("Committed", Snapshot.Size(current.Commit), Snapshot.Size(current.Limit)), true).ToolTip = ui["Compression"];
             confirm = () => {
                 prefs.Excluded = list.Text.Trim();
                 prefs.CloseToTray = closeToTray.IsChecked == true;
+                prefs.SilentAuto = prefs.Auto && silent.IsChecked == true;
                 prefs.Threshold = (int)slider.Value;
                 if (prefs.Language != language)
                 {
@@ -883,9 +937,10 @@ namespace RamOptimizer
             Configure(true);
         }
 
-        private async void Run(bool automatic, ActionSet actions)
+        private async void Run(bool automatic, ActionSet actions, bool quiet = false)
         {
-            if (running) return;
+            if (running || exiting) return;
+            ClearReview();
             running = true;
             Get<Grid>("Home").IsEnabled = false;
             Btn("Quit").IsEnabled = Btn("History").IsEnabled = Btn("Settings").IsEnabled = false;
@@ -915,11 +970,23 @@ namespace RamOptimizer
                 Get<Grid>("Home").IsEnabled = true;
                 Btn("Quit").IsEnabled = Btn("History").IsEnabled = Btn("Settings").IsEnabled = true;
             }
+            if (exiting) return;
             report.Time = DateTime.Now.ToString("MM-dd HH:mm:ss");
             report.Seconds = elapsed.Elapsed.TotalSeconds;
             prefs.Record(report.Serialize());
             Save();
-            ShowResult(report);
+            // Focus can change while the worker runs or waits for elevation.
+            if (Background) NotifyResult(report);
+            if (!quiet) ShowResult(report);
+        }
+
+        private void NotifyResult(RunReport report)
+        {
+            string title = report.NotificationTitle(ui);
+            string message = report.Error == 1223 ? ui["CanceledHelp"] :
+                report.Incomplete ? ui["CheckHistory"] : ui.Format("Change", Snapshot.Delta(report.After - report.Before));
+            if (!notifications.Show(ui, title, message, false, action => { if (action == "open") Restore(); }) && InTray)
+                tray.Notify(title + "\n" + message);
         }
 
         private void ShowResult(RunReport report)

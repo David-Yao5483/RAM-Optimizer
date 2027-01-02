@@ -86,6 +86,22 @@ namespace RamOptimizer
         {
             return ui[!Error.HasValue ? "ResultTitle" : Error == 1223 ? "Canceled" : "Failure"];
         }
+        internal bool Incomplete
+        {
+            get
+            {
+                // Deep mode runs only system actions and never trims the app itself.
+                return Error.HasValue || (Mode != 2 && !Self) || ScanFailed || Failed > 0 ||
+                    (Requested & ~Succeeded) != 0;
+            }
+        }
+        internal string NotificationTitle(UiText ui)
+        {
+            if (Error.HasValue) return Title(ui);
+            if (Incomplete)
+                return ui[Self || Background > 0 || Succeeded != 0 ? "PartialResult" : "Failure"];
+            return ui[Mode == 1 ? "GamingDone" : Mode == 2 ? "DeepDone" : "SmartDone"];
+        }
         internal string Details(UiText ui)
         {
             if (Error.HasValue)

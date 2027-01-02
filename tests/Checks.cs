@@ -466,10 +466,170 @@ namespace RamOptimizer
         [DllImport("user32.dll", EntryPoint = "SendMessageW")]
         private static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
 
+        private sealed class Alerts : INotifications
+        {
+            internal bool Enabled = true, Ask;
+            internal int Count;
+            internal Action<string> Reply;
+            internal string Title;
+            public bool Show(UiText ui, string title, string message, bool ask, Action<string> reply)
+            {
+                Count++;
+                Ask = ask;
+                Title = title;
+                Reply = Enabled ? reply : null;
+                return Enabled;
+            }
+            public void Clear() { Reply = null; }
+            public void Dispose() { Clear(); }
+        }
+
+        private const string TestAppId = "RAMOptimizer.NotificationCheck";
+
+        private static void SendToastAction()
+        {
+            var history = Windows.UI.Notifications.ToastNotificationManager.History.GetHistory(TestAppId);
+            var item = history.Single(t => t.Tag == "auto");
+            var image = (Windows.Data.Xml.Dom.XmlElement)item.Content.GetElementsByTagName("image").Single();
+            string path = new Uri(image.GetAttribute("src")).LocalPath;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\AppUserModelId\" + TestAppId))
+                Check(image.GetAttribute("placement") == "appLogoOverride" &&
+                    path == (string)key.GetValue("IconUri") &&
+                    File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(@"build\notification.png")),
+                    "Windows uses the embedded logo for both the app identity and toast image");
+            var actions = item.Content.GetElementsByTagName("action");
+            Check(actions.Count == 2, "Windows stored both actions");
+            var activator = (INotificationActivationCallback)Activator.CreateInstance(
+                Type.GetTypeFromCLSID(typeof(NotificationActivator).GUID, true));
+            string yes = ((Windows.Data.Xml.Dom.XmlElement)actions[1]).GetAttribute("arguments");
+            activator.Activate(TestAppId, "yes:expired", IntPtr.Zero, 0);
+            activator.Activate("other", yes, IntPtr.Zero, 0);
+            activator.Activate(TestAppId, yes, IntPtr.Zero, 0);
+            activator.Activate(TestAppId, yes, IntPtr.Zero, 0);
+        }
+
+        private static void CheckNativeToast()
+        {
+            var ui = new UiText("en-US");
+            using (var alerts = new Notifications(TestAppId, Path.GetFullPath("build/test-data")))
+            {
+                string received = "";
+                Check(alerts.Show(ui, "Memory Assistant test", "Testing notification buttons.", true,
+                    action => received += action), "Windows accepted the notification");
+                Pump(900);
+                var start = new System.Diagnostics.ProcessStartInfo(typeof(Checks).Assembly.Location, "--toast-action") {
+                    UseShellExecute = false, CreateNoWindow = true
+                };
+                using (var client = System.Diagnostics.Process.Start(start))
+                {
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    while (!client.HasExited && watch.ElapsedMilliseconds < 8000) Pump(50);
+                    Check(client.HasExited && client.ExitCode == 0, "external COM callback");
+                }
+                Pump(400);
+                Check(received == "yes", "COM activation delivered once");
+                Check(!Windows.UI.Notifications.ToastNotificationManager.History.GetHistory(TestAppId).Any(t => t.Tag == "auto"),
+                    "resolved notification removed");
+            }
+        }
+
+        private static void WaitForHistory(Preferences prefs, int count, bool automatic = true)
+        {
+            var time = System.Diagnostics.Stopwatch.StartNew();
+            while (prefs.Records.Count < count && time.ElapsedMilliseconds < 6000) Pump(60);
+            Check(prefs.Records.Count == count && prefs.Records[0].Contains(automatic ? "\"Mode\":3" : "\"Mode\":0") &&
+                prefs.Records[0].Contains("\"SmartRun\":true") && prefs.Records[0].Contains("\"Background\":-1"),
+                automatic ? "self-only automatic history entry" : "self-only manual history entry");
+        }
+
+        private static void CheckAutomatic()
+        {
+            foreach (string language in new[] { "zh-CN", "en-US" })
+            {
+                var ui = new UiText(language);
+                var xml = new System.Xml.XmlDocument();
+                const string logo = "file:///C:/A%20B/Memory%20%26%20Tools/notification.png";
+                xml.LoadXml(Notifications.Template(ui, ui["AskSmart"], ui.Format("AskDetails", 85), true, "token", logo));
+                const string image = "/toast/visual/binding/image[@placement='appLogoOverride']/@src";
+                Check(xml.SelectSingleNode(image).Value == logo, language + " reminder uses app logo");
+                var buttons = xml.SelectNodes("/toast/actions/action");
+                Check(buttons.Count == 2 && buttons[0].Attributes["content"].Value == (language == "zh-CN" ? "否" : "Cancel") &&
+                    buttons[1].Attributes["content"].Value == (language == "zh-CN" ? "是" : "Yes") &&
+                    buttons[0].Attributes["arguments"].Value == "cancel:token" &&
+                    buttons[1].Attributes["arguments"].Value == "yes:token", language + " native notification actions");
+                xml.LoadXml(Notifications.Template(ui, ui["SmartDone"], "A & B", false, "token", logo));
+                Check(xml.SelectSingleNode("/toast/actions") == null &&
+                    xml.SelectSingleNode(image).Value == logo &&
+                    xml.SelectSingleNode("/toast/visual/binding/text[2]").InnerText == "A & B",
+                    language + " completion uses app logo without actions");
+                var deep = new RunReport { Mode = 2, Requested = 7, Succeeded = 7 };
+                Check(!deep.Incomplete && deep.NotificationTitle(ui) == ui["DeepDone"], language + " deep completion");
+                deep.Succeeded = 1;
+                Check(deep.Incomplete && deep.NotificationTitle(ui) == ui["PartialResult"], "partial system cleanup");
+                deep.Succeeded = 0;
+                Check(deep.NotificationTitle(ui) == ui["Failure"], "failed system cleanup");
+                deep.Error = 1223;
+                Check(deep.NotificationTitle(ui) == ui["Canceled"], "declined elevation");
+                var gaming = new RunReport { Mode = 1, Self = true };
+                Check(gaming.NotificationTitle(ui) == ui["GamingDone"], language + " gaming completion");
+                gaming.Requested = (int)ActionSet.Low;
+                Check(gaming.NotificationTitle(ui) == ui["PartialResult"], "skipped gaming system action");
+            }
+            var prefs = new Preferences(null) { Auto = true, Mode = 2, Language = "en-US" };
+            prefs.Smart.Idle = prefs.Smart.Minimized = false;
+            var alerts = new Alerts();
+            var page = new Dashboard(prefs, alerts);
+            var overlay = page.Get<Grid>("Overlay");
+            Action<int> trigger = start => {
+                page.CheckPressure(start, 70);
+                page.CheckPressure(start + 1, 96);
+                page.CheckPressure(start + 16, 96);
+            };
+            trigger(0);
+            Check(alerts.Count == 1 && alerts.Ask && alerts.Title == "Optimize Memory Assistant only?" &&
+                overlay.Visibility == Visibility.Collapsed, "background notification asks before optimizing");
+            var cancel = alerts.Reply;
+            cancel("cancel");
+            cancel("yes");
+            Check(prefs.Records.Count == 0 && page.Get<Button>("Go").IsEnabled, "cancel prevents late confirmation");
+            trigger(400);
+            var yes = alerts.Reply;
+            yes("yes");
+            yes("yes");
+            WaitForHistory(prefs, 1);
+            Check(alerts.Count == 3 && !alerts.Ask && alerts.Title == "Smart optimization complete" &&
+                prefs.Mode == 2 && overlay.Visibility == Visibility.Collapsed,
+                "banner confirmation sends exactly one completion without a second prompt or mode switch");
+            Click(page.Get<Button>("Settings"));
+            var silent = page.Get<StackPanel>("DialogBody").Children.OfType<CheckBox>().Last();
+            Check(silent.IsEnabled && silent.IsChecked == false, "silent option available with monitoring on");
+            silent.IsChecked = true;
+            Click(page.Get<Button>("Dismiss"));
+            Check(!prefs.SilentAuto, "dismissing settings discards silent consent");
+            Click(page.Get<Button>("Settings"));
+            page.Get<StackPanel>("DialogBody").Children.OfType<CheckBox>().Last().IsChecked = true;
+            Render(page, "settings-silent-en");
+            Check(page.Get<ScrollViewer>("Scroller").ScrollableHeight == 0, "silent settings fit without scrolling");
+            Click(page.Get<Button>("Confirm"));
+            Check(prefs.SilentAuto && page.Get<TextBlock>("AutoHint").Text.StartsWith("Optimize"), "silent setting applied");
+            trigger(800);
+            WaitForHistory(prefs, 2);
+            Check(!alerts.Ask && alerts.Count == 4 && alerts.Title == "Smart optimization complete" &&
+                overlay.Visibility == Visibility.Collapsed, "silent completion only, no modal");
+            var auto = page.Get<CheckBox>("Auto");
+            auto.IsChecked = false;
+            Click(auto);
+            trigger(1200);
+            Check(!prefs.Auto && !prefs.SilentAuto && alerts.Count == 4, "turning off monitoring clears silent consent");
+            page.EndSession();
+        }
+
         private static void CheckTray()
         {
             var prefs = new Preferences(null) { Language = "zh-CN", Threshold = 95 };
-            var page = new Dashboard(prefs);
+            prefs.Smart.Minimized = prefs.Smart.Idle = false;
+            var alerts = new Alerts();
+            var page = new Dashboard(prefs, alerts);
             var window = page.Window;
             window.ShowActivated = false;
             page.Start();
@@ -498,7 +658,7 @@ namespace RamOptimizer
                 Click(no);
                 Pump(370);
                 Check(!window.IsVisible && page.InTray && !prefs.Auto && !closed, "tray without automatic optimization");
-                // Simulate Shell version 4 selection, then a notification click.
+                // Simulate Shell version 4 selection.
                 SendMessage(hwnd, 0x8000 + 77, IntPtr.Zero, new IntPtr(0x10000 | 0x400));
                 Pump(250);
                 Check(window.IsVisible && !page.InTray && !prefs.Auto, "tray selection restores the existing window");
@@ -510,9 +670,9 @@ namespace RamOptimizer
                     "enable monitoring and minimize to tray");
                 page.CheckPressure(50, 99);
                 page.CheckPressure(65, 99);
-                Check(page.InTray && overlay.Visibility == Visibility.Visible && prefs.Records.Count == 0,
+                Check(page.InTray && alerts.Ask && overlay.Visibility == Visibility.Collapsed && prefs.Records.Count == 0,
                     "tray threshold requires confirmation without running");
-                SendMessage(hwnd, 0x8000 + 77, IntPtr.Zero, new IntPtr(0x10000 | 0x405));
+                alerts.Reply("open");
                 Pump(280);
                 Check(window.IsVisible && !page.InTray && page.Get<TextBlock>("DialogTitle").Text == "智能模式" &&
                     !no.IsVisible, "notification opens pending review");
@@ -521,6 +681,21 @@ namespace RamOptimizer
                 Click(close);
                 Pump(220);
                 Check(!window.IsVisible && page.InTray && prefs.Records.Count == 0, "enabled monitoring skips prompt");
+                page.CheckPressure(400, 80);
+                page.CheckPressure(401, 99);
+                page.CheckPressure(416, 99);
+                Check(alerts.Ask && alerts.Count == 2, "tray reminder ready for confirmation");
+                alerts.Reply("yes");
+                WaitForHistory(prefs, 1);
+                Check(!alerts.Ask && alerts.Count == 3 && alerts.Title == "智能优化已完成" &&
+                    page.InTray && !window.IsVisible, "confirming in tray sends a result without restoring the window");
+                prefs.SilentAuto = true;
+                page.CheckPressure(800, 80);
+                page.CheckPressure(801, 99);
+                page.CheckPressure(816, 99);
+                WaitForHistory(prefs, 2);
+                Check(!alerts.Ask && alerts.Count == 4 && alerts.Title == "智能优化已完成" && page.InTray && !window.IsVisible,
+                    "silent optimization stays in tray and sends a localized result");
                 page.Exit();
                 Check(!page.InTray && closed, "explicit exit removes tray icon");
             }
@@ -533,6 +708,84 @@ namespace RamOptimizer
             other.Window.Closed += (s, e) => exited = true;
             Click(other.Get<Button>("Quit"));
             Check(exited && !other.InTray, "disabled tray preference closes the application");
+        }
+
+        private static void CheckWindowNotifications()
+        {
+            var prefs = new Preferences(null) { Auto = true, Language = "en-US" };
+            prefs.Smart.Idle = prefs.Smart.Minimized = false;
+            var alerts = new Alerts();
+            var page = new Dashboard(prefs, alerts);
+            var window = page.Window;
+            window.ShowActivated = false;
+            window.Show();
+            try
+            {
+                Pump(220);
+                page.CheckPressure(0, 96);
+                page.CheckPressure(15, 96);
+                Check(!window.IsActive && window.IsVisible && alerts.Count == 1 && alerts.Ask,
+                    "inactive window shows a reminder without taking focus");
+                alerts.Reply("cancel");
+                window.WindowState = WindowState.Minimized;
+                Pump(350);
+                page.CheckPressure(400, 70);
+                page.CheckPressure(401, 96);
+                page.CheckPressure(416, 96);
+                Check(window.WindowState == WindowState.Minimized && alerts.Count == 2 && alerts.Ask,
+                    "minimized reminder leaves the window minimized");
+                alerts.Reply("cancel");
+                prefs.SilentAuto = true;
+                page.CheckPressure(800, 70);
+                page.CheckPressure(801, 96);
+                page.CheckPressure(816, 96);
+                WaitForHistory(prefs, 1);
+                Check(window.WindowState == WindowState.Minimized && alerts.Count == 3 && !alerts.Ask,
+                    "minimized silent run reports completion");
+                alerts.Reply("open");
+                Pump(480);
+                Check(window.IsActive && window.WindowState == WindowState.Normal, "opening the result restores the window");
+                page.CheckPressure(1200, 70);
+                page.CheckPressure(1201, 96);
+                page.CheckPressure(1216, 96);
+                WaitForHistory(prefs, 2);
+                Check(alerts.Count == 3 && page.Get<Grid>("Overlay").Visibility == Visibility.Collapsed,
+                    "active silent run opens no notification or dialog");
+                prefs.SilentAuto = false;
+                page.CheckPressure(1600, 70);
+                page.CheckPressure(1601, 96);
+                page.CheckPressure(1616, 96);
+                Check(alerts.Count == 3 && page.Get<Grid>("Overlay").Visibility == Visibility.Visible,
+                    "active window asks in the app only");
+                Click(page.Get<Button>("Cancel"));
+                Pump(260);
+                var auto = page.Get<CheckBox>("Auto");
+                auto.IsChecked = false;
+                Click(auto);
+                Click(page.Get<Button>("Go"));
+                Pump(260);
+                Click(page.Get<Button>("Confirm"));
+                Pump(230);
+                Check(!prefs.Auto && !page.Get<Button>("Go").IsEnabled && window.IsActive,
+                    "manual optimization starts in foreground with monitoring off");
+                window.WindowState = WindowState.Minimized;
+                WaitForHistory(prefs, 3, false);
+                Check(window.WindowState == WindowState.Minimized && !alerts.Ask && alerts.Count == 4 &&
+                    alerts.Title == "Smart optimization complete", "minimize during manual run sends one completion");
+                alerts.Reply("open");
+                Pump(450);
+                Check(window.IsActive && page.Get<Grid>("Overlay").Visibility == Visibility.Visible,
+                    "manual notification opens the existing result");
+                Click(page.Get<Button>("Dismiss"));
+                Pump(260);
+                Click(page.Get<Button>("Go"));
+                Pump(260);
+                Click(page.Get<Button>("Confirm"));
+                WaitForHistory(prefs, 4, false);
+                Check(alerts.Count == 4 && page.Get<Grid>("Overlay").Visibility == Visibility.Visible,
+                    "foreground manual result has no duplicate notification");
+            }
+            finally { page.Exit(); }
         }
 
         private static void Check(bool ok, string description)
@@ -601,7 +854,8 @@ namespace RamOptimizer
                 Math.Abs(((TranslateTransform)selection.RenderTransform).X - 2 * selection.ActualWidth) < .01,
                 "mode and language share a 40 DIP selector positioned on English");
             Check(page.Get<ScrollViewer>("Scroller").ScrollableHeight == 0, "English settings fit without scrolling");
-            body.Children.OfType<CheckBox>().Single().IsChecked = false;
+            Check(!body.Children.OfType<CheckBox>().Last().IsEnabled, "silent switch disabled until automatic optimization is on");
+            body.Children.OfType<CheckBox>().First().IsChecked = false;
             VerifyPill(confirm);
             Click(confirm);
             Check(!settings.CloseToTray, "tray preference saved in general settings");
@@ -626,7 +880,7 @@ namespace RamOptimizer
             ((RadioButton)buttons[0]).IsChecked = true;
             Click(openSettings);
             picker(1).IsChecked = true;
-            body.Children.OfType<CheckBox>().Single().IsChecked = true;
+            body.Children.OfType<CheckBox>().First().IsChecked = true;
             Click(confirm);
             Check(settings.Language == "zh-CN" && page.Window.Title == "内存助手", "switch back to Chinese");
         }
@@ -716,10 +970,14 @@ namespace RamOptimizer
                 if (Array.IndexOf(args, "--smart-stress") >= 0) return SmartTest(true);
                 if (Array.IndexOf(args, "--software") >= 0) RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
                 if (Array.IndexOf(args, "--profile") >= 0) return Profile();
+                System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+                if (Array.IndexOf(args, "--toast") >= 0) { CheckNativeToast(); return 0; }
+                if (Array.IndexOf(args, "--toast-action") >= 0) { SendToastAction(); return 0; }
                 if (Array.IndexOf(args, "--tray") >= 0)
                 {
                     new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                     CheckTray();
+                    CheckWindowNotifications();
                     return 0;
                 }
                 var live = Memory.Sample();
@@ -748,6 +1006,8 @@ namespace RamOptimizer
                 Directory.CreateDirectory(dir);
                 File.WriteAllLines(Path.Combine(dir, "preferences.txt"), new[] {"1", "85", "True", "True", "True", "32", "test.exe"});
                 var disk = new Preferences(dir);
+                Check(!disk.SilentAuto && !new Preferences(null).SilentAuto, "silent optimization defaults off on upgrade and first use");
+                disk.SilentAuto = true;
                 Check(disk.Language == "system" && disk.Excluded == "test.exe", "upgrade from seven-line settings");
                 Check(disk.CloseToTray && new Preferences(null).CloseToTray, "new and upgraded settings enable close to tray");
                 disk.CloseToTray = false;
@@ -757,6 +1017,7 @@ namespace RamOptimizer
                 for (int i = 0; i < 32; i++) disk.Record("row" + i + "\nmessage");
                 Check(disk.Save(), "save");
                 var loaded = new Preferences(dir);
+                Check(loaded.SilentAuto, "silent preference persists");
                 Check(!loaded.CloseToTray, "disabled tray preference persists");
                 Check(loaded.Smart.Level == 2 && !loaded.Smart.Children && !loaded.Smart.Feedback && !loaded.Smart.Protect &&
                     loaded.Smart.Idle && loaded.Smart.Minimized && loaded.Smart.Adaptive, "smart options round trip");
@@ -780,8 +1041,9 @@ namespace RamOptimizer
                 Check(RunReport.History(report.Serialize(), new UiText("en-US")).Contains("Optimization canceled") &&
                     RunReport.History("原始记录", new UiText("en-US")) == "原始记录", "localized cancellation and legacy history");
                 new Application();
+                CheckAutomatic();
                 var prefs = new Preferences(null) { Language = "zh-CN" };
-                var ui = new Dashboard(prefs);
+                var ui = new Dashboard(prefs, new Alerts { Enabled = false });
                 Check(ui.Window.ResizeMode == ResizeMode.CanMinimize && !ui.Window.AllowsTransparency &&
                     ui.Window.WindowStartupLocation == WindowStartupLocation.CenterScreen &&
                     ui.Window.Width <= 416 && ui.Window.Height <= 668, "fixed-size centered window");
@@ -815,7 +1077,7 @@ namespace RamOptimizer
                 ui.CheckPressure(0, 95);
                 ui.CheckPressure(15, 95);
                 Check(ui.Get<TextBlock>("DialogTitle").Text == "智能模式" && prefs.Mode == 1 && prefs.Records.Count == 0,
-                    "automatic trigger asks in Smart mode without switching modes");
+                    "unavailable notification falls back to Smart review without switching modes");
                 Click(ui.Get<Button>("Cancel"));
                 ui.CheckPressure(31, 95);
                 Check(ui.Get<Grid>("Overlay").Visibility == Visibility.Collapsed && prefs.Records.Count == 0,

@@ -18,7 +18,8 @@ try {
                 }
             }
         }
-        $outputs = @('build\app.ico', 'build\Checks.exe', 'build\RAMOptimizer.exe',
+        $outputs = @('build\app.ico', 'build\notification.png', 'build\test-data\notification.png',
+                     'build\Checks.exe', 'build\RAMOptimizer.exe',
                      'build\test-data\preferences.txt', 'build\test-data\history.txt')
         if (Test-Path -LiteralPath 'build\previews') {
             $outputs += Get-ChildItem -LiteralPath 'build\previews' -File -Filter '*.png' |
@@ -60,6 +61,8 @@ try {
             [pscustomobject]@{ size = $size; data = $stream.ToArray() }
         } finally { $bitmap.Dispose(); $pen.Dispose(); $graphics.Dispose(); $stream.Dispose(); $bg.Dispose(); $spark.Dispose() }
     }
+    # Use the same vector drawing at 256 px for the desktop notification logo.
+    [IO.File]::WriteAllBytes((Join-Path $PSScriptRoot 'build\notification.png'), $images[-1].data)
     $writer = New-Object IO.BinaryWriter([IO.File]::Create((Join-Path $PSScriptRoot 'build\app.ico')))
     try {
         $writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]$images.Count)
@@ -73,8 +76,13 @@ try {
         foreach ($image in $images) { $writer.Write([byte[]]$image.data) }
     } finally { $writer.Dispose() }
 
+    $metadata = "$env:WINDIR\System32\WinMetadata"
     $common = @('/nologo','/platform:x64','/codepage:65001','/optimize+','/warnaserror+',
+        "/r:$metadata\Windows.UI.winmd","/r:$metadata\Windows.Foundation.winmd","/r:$metadata\Windows.Data.winmd",
+        "/r:$framework\System.Runtime.dll","/r:$framework\System.Runtime.InteropServices.WindowsRuntime.dll",
+        "/r:$framework\System.Runtime.WindowsRuntime.dll",'src\Notifications.cs',
         '/resource:src\Main.xaml,Main.xaml','/resource:src\Strings.txt,Strings.txt',
+        '/resource:build\notification.png,notification.png',
         '/win32manifest:src\app.manifest','/win32icon:build\app.ico','/r:System.Runtime.Serialization.dll',
         "/r:$framework\WPF\WindowsBase.dll","/r:$framework\WPF\PresentationCore.dll",
         "/r:$framework\WPF\PresentationFramework.dll","/r:$framework\System.Xaml.dll",
@@ -82,7 +90,7 @@ try {
     & $compiler /target:winexe /out:build\RAMOptimizer.exe @common
     if ($LASTEXITCODE) { throw 'Build failed' }
     if ($Test) {
-        & $compiler /target:exe /out:build\Checks.exe /main:RamOptimizer.Checks /r:System.Windows.Forms.dll /r:System.Drawing.dll @common 'tests\Checks.cs'
+        & $compiler /target:exe /define:CHECKS /out:build\Checks.exe /main:RamOptimizer.Checks /r:System.Windows.Forms.dll /r:System.Drawing.dll @common 'tests\Checks.cs'
         if ($LASTEXITCODE) { throw 'Test build failed' }
         & .\build\Checks.exe
         if ($LASTEXITCODE) { throw 'Checks failed' }

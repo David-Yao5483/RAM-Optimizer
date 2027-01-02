@@ -15,8 +15,10 @@ namespace RamOptimizer
 
     internal sealed class Preferences
     {
+        internal static readonly string DefaultFolder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RAMOptimizer");
         internal int Mode, Threshold = 85;
-        internal bool Auto, GameLow = true, CloseToTray = true;
+        internal bool Auto, SilentAuto, GameLow = true, CloseToTray = true;
         internal SmartOptions Smart = new SmartOptions();
         internal ActionSet Deep = ActionSet.Deep;
         internal string Excluded = "";
@@ -55,6 +57,7 @@ namespace RamOptimizer
                             Smart.Protect = data[12] != "False";
                             Smart.Feedback = data[13] != "False";
                             if (data.Length >= 15) CloseToTray = data[14] != "False";
+                            SilentAuto = Auto && data.Length >= 16 && data[15] == "True";
                         }
                     }
                 }
@@ -87,7 +90,7 @@ namespace RamOptimizer
                     ((int)Deep).ToString(), Excluded.Replace("\r", "").Replace("\n", ","), Language,
                     Smart.Level.ToString(), Smart.Idle.ToString(), Smart.Children.ToString(),
                     Smart.Adaptive.ToString(), Smart.Protect.ToString(), Smart.Feedback.ToString(),
-                    CloseToTray.ToString() }, Encoding.UTF8);
+                    CloseToTray.ToString(), (Auto && SilentAuto).ToString() }, Encoding.UTF8);
                 File.WriteAllLines(Path.Combine(folder, "history.txt"),
                     Records.ConvertAll(x => x.Replace("\n", "|")), Encoding.UTF8);
                 return true;
